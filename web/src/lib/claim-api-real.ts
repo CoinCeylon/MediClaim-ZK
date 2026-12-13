@@ -21,6 +21,15 @@ export interface PolicyRecord {
   updatedAt: string;
 }
 
+export interface MidnightProofReceipt {
+  contractAddress?: string | null;
+  txHash: string;
+  blockHeight?: string;
+  commitment: string;
+  nullifier?: string;
+  networkId?: string;
+}
+
 export interface ClaimSubmissionRequest {
   claimType: number;
   amount: string;
@@ -35,6 +44,7 @@ export interface ClaimSubmissionRequest {
   walletAddress?: string;
   walletSeed?: string;
   contractAddress?: string;
+  midnightProof?: MidnightProofReceipt;
 }
 
 export interface ClaimVerificationResponse {
@@ -47,6 +57,7 @@ export interface ClaimVerificationResponse {
   policyId?: string | null;
   providerAddress?: string;
   proofMode?: string;
+  midnightContractAddress?: string | null;
   timestamp: number;
   message: string;
   txHash?: string;
@@ -70,6 +81,7 @@ export interface ClaimRecord {
   attestationSignature?: string;
   verificationHash: string;
   proofMode?: string;
+  midnightContractAddress?: string | null;
   txHash?: string;
   blockHeight?: string;
   metadata?: string;
@@ -78,6 +90,17 @@ export interface ClaimRecord {
   settlementAmountAda?: number | null;
   recipientAddress?: string | null;
   settledAt?: string | null;
+}
+
+export interface ActiveMidnightContractResponse {
+  active: boolean;
+  contractAddress: string | null;
+  txHash?: string;
+  blockHeight?: string;
+  networkId?: string;
+  mode?: string;
+  deployedAt?: number;
+  ownerWallet?: string;
 }
 
 export interface WalletConnection {
@@ -95,6 +118,8 @@ export interface ContractDeploymentResult {
   contractAddress: string;
   txHash: string;
   blockHeight: string;
+  networkId?: string;
+  mode?: string;
   message: string;
 }
 
@@ -107,6 +132,8 @@ export interface AuditFeedResponse {
     nullifier?: string;
     documentHash?: string | null;
     proofMode?: string;
+    midnightContractAddress?: string | null;
+    midnightTxHash?: string | null;
     settlementTxHash?: string | null;
     settlementExplorerUrl?: string | null;
     settledAt?: string | null;
@@ -295,13 +322,28 @@ export class RealClaimAPI {
     return result;
   }
 
-  async deployContract(): Promise<ContractDeploymentResult> {
+  async getActiveMidnightContract(): Promise<ActiveMidnightContractResponse> {
+    const response = await fetch(`${this.baseUrl}/api/contract/active`);
+    if (!response.ok) {
+      throw await this.parseError(response, 'Failed to query active Midnight contract');
+    }
+    return response.json();
+  }
+
+  async deployContract(override?: {
+    contractAddress: string;
+    txHash: string;
+    blockHeight?: string;
+    networkId?: string;
+    mode?: string;
+  }): Promise<ContractDeploymentResult> {
     const response = await fetch(`${this.baseUrl}/api/contract/deploy`, {
       method: 'POST',
       headers: this.getAuthHeaders(),
       body: JSON.stringify({
         walletAddress: this.getActiveWalletAddress(),
         walletSeed: this.walletSeed,
+        ...override,
       }),
     });
 

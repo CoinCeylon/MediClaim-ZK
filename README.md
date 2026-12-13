@@ -21,7 +21,7 @@ Traditional health insurance claim workflows suffer from three critical bottlene
 
 **MediClaim ZK** introduces a **Hybrid Blockchain Architecture** that separates *private medical verification* from *public financial settlement*:
 
-* **Midnight Network (Privacy Layer):** Generates cryptographic Zero-Knowledge (ZK) verification commitments/proofs via the Midnight Compact circuit (`contracts/midnight/claim_verifier.compact`) and Proof Server (`midnightnetwork/proof-server:4.0.0`, with Express bridge fallback when offline) **without exposing sensitive patient diagnoses or records on-chain**.
+* **Midnight Network (Privacy Layer):** Generates cryptographic Zero-Knowledge (ZK) verification commitments/proofs via the Midnight Compact circuit (`contracts/midnight/claim_verifier.compact`), Midnight.js `6.0.0`, Lace DApp Connector v4, and Proof Server (`midnightntwrk/proof-server:9.0.2`, with Express bridge fallback when offline) **without exposing sensitive patient diagnoses or records on-chain**.
 * **Cardano Blockchain (Settlement Layer):** Executes fast, transparent on-chain payouts via **Mesh SDK + Lace Wallet** on Cardano Preprod (backed by Aiken Plutus V3 validators `claim_escrow` and `policy_nft`) and records the immutable **Claim ID + ZK Proof Hash + Nullifier** in transaction metadata (`label 674`) for public auditability on CardanoScan.
 
 ---
@@ -49,7 +49,7 @@ flowchart LR
 | **Frontend SPA** | React 19.3, TypeScript 7.0, Vite 8.4, React Router DOM 7.18 | Fast, type-safe Single Page Application (`web/`) |
 | **UI & Styling** | Tailwind CSS v4.3 (`@tailwindcss/vite`, `tw-animate-css`), Radix UI (`Label`, `Select`, `Slot`), Lucide Icons 1.x, `clsx`, `tailwind-merge`, `class-variance-authority` | Accessible healthcare UI primitives and responsive layout |
 | **Backend API Bridge** | Node.js, Express 5.3 (`backend/{app,store,server}.cjs`), `cors`, `dotenv` | Local REST bridge (`:3001`) with JSON persistence, auth sessions, nullifiers, and audit logs |
-| **Privacy Layer (Midnight)** | `@midnight-ntwrk/dapp-connector-api` (v4.1), `@midnight-ntwrk/midnight-js-network-id` (v4.1), Midnight Compact (`contracts/midnight/claim_verifier.compact`, `compactc 0.37.0`), Midnight Proof Server (`midnightnetwork/proof-server:4.0.0` via WSL2 Docker Compose), Pino 10, `buffer` / `vite-plugin-node-polyfills` / `vite-plugin-wasm` | Private witness ZK circuit (`verifyClaim`), Midnight wallet connection, network config, and proof server integration |
+| **Privacy Layer (Midnight)** | `@midnightntwrk/dapp-connector-api` (v4.1), `@midnightntwrk/midnight-js-contracts` (`6.0.0`), `@midnightntwrk/compact-js` (`6.1.0`), Midnight Compact (`contracts/midnight/claim_verifier.compact`, `compactc 0.37.0`, runtime `0.22.0`), Midnight Proof Server (`midnightntwrk/proof-server:9.0.2` via WSL2 Docker Compose), Pino 10, `buffer` / `vite-plugin-node-polyfills` / `vite-plugin-wasm` | Private witness ZK circuit (`verifyClaim`), Midnight Lace wallet connection, client-side ZK proving, and on-chain Midnight submission |
 | **Settlement Layer (Cardano)** | Cardano Preprod Testnet, Aiken (`v1.1.24`, Plutus V3 `claim_escrow` & `policy_nft`), Mesh SDK (`@meshsdk/core`), Lace Wallet | Plutus V3 escrow & CIP-68 policy state validators, browser transaction building, and `label 674` metadata settlement |
 | **Audit Explorer** | CardanoScan (Preprod) | Public verification of payouts & on-chain metadata |
 | **Testing & Linting** | `vitest`, `oxlint`, Prettier | Automated API/unit testing, fast linting, and formatting |
@@ -93,7 +93,7 @@ flowchart LR
    cp web/.env.example web/.env
    cp backend/.env.example backend/.env
    ```
-   Default values work out of the box (`VITE_API_URL=http://localhost:3001`, `VITE_NETWORK_ID=TestNet`, `PORT=3001`).
+   Default values work out of the box (`VITE_API_URL=http://localhost:3001`, `VITE_NETWORK_ID=preprod`, `VITE_PROOF_SERVER_URL=http://localhost:6300`, `PORT=3001`). Optionally set `VITE_MIDNIGHT_CONTRACT_ADDRESS` or deploy `claim_verifier` from `/portals?role=insurer`.
 
 4. *(Optional)* **Start the Midnight Proof Server via WSL2 Docker (`http://localhost:6300`):**
    ```bash
@@ -177,7 +177,7 @@ pnpm proof-server:down          # Stop Midnight Proof Server via WSL2 Docker
 | Component | Current Implementation | Production Roadmap (Future) |
 | :--- | :--- | :--- |
 | **Settlement Currency** | Cardano Preprod `tADA` via Mesh SDK | **Cardano Stablecoins (`USDM` / `DJED`)** to eliminate price volatility |
-| **Smart Contracts** | Compiled Aiken Plutus V3 (`claim_escrow`, `policy_nft`) + Midnight Compact (`verifyClaim`) + Express bridge | Full on-chain UTxO locking/unlocking & live Midnight `midnight-js` SNARK submission |
+| **Smart Contracts** | Compiled Aiken Plutus V3 (`claim_escrow`, `policy_nft`) + Midnight Compact (`verifyClaim`) + Midnight.js `6.0.0` live proving/submission + Express bridge fallback | Full Cardano on-chain UTxO locking/unlocking & production Midnight indexer/custody infrastructure |
 | **Access Control** | Lace wallet / 64-hex seed session auth (`/api/auth/*`) | **Wallet-Based RBAC** with verified hospital & insurer DIDs |
 | **Patient Experience** | Web consent manager (`/portals?role=patient`) | Dedicated **Patient Consent Mobile App** for one-click data sharing |
 | **Fraud Prevention** | SHA-256 document hashing + deterministic spent nullifiers | Hospital **EMR Integration** & on-chain Midnight nullifier verification |

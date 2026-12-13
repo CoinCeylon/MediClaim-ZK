@@ -15,6 +15,8 @@ import {
 } from '../lib/claim-api';
 import { calculateSettlementAda, cardanoService, type CardanoSettlementResult } from '../lib/cardano-service';
 import { hashFileSha256, sha256Hex } from '../lib/crypto-utils';
+import { laceWalletService } from '../lib/lace-wallet';
+import { proveAndSubmitClaim, type MidnightProvingMode } from '../lib/midnight-service';
 import {
   Shield,
   CheckCircle,
@@ -119,6 +121,14 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
 
   const [documentName, setDocumentName] = useState<string>('');
   const [documentHash, setDocumentHash] = useState<string>('');
+  const [activeMidnightContract, setActiveMidnightContract] = useState<string | null>(() => {
+    const envAddr = ((import.meta.env.VITE_MIDNIGHT_CONTRACT_ADDRESS as string) || '').trim();
+    return envAddr || claimAPI.getWalletInfo().contractAddress || null;
+  });
+  const [provingMode, setProvingMode] = useState<MidnightProvingMode>('lace');
+  const [verificationStage, setVerificationStage] = useState<string>(
+    'Checking patient consent, spent nullifier, policy limit, and generating Midnight commitment.',
+  );
   const [verificationResult, setVerificationResult] = useState<ClaimVerificationResponse | null>(null);
   const [duplicateInfo, setDuplicateInfo] = useState<{ nullifier?: string; existingClaimId?: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -131,11 +141,18 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
 
   useEffect(() => {
     let active = true;
-    Promise.all([claimAPI.getProviders(), claimAPI.getPolicies()])
-      .then(([loadedProviders, loadedPolicies]) => {
+    const envAddr = ((import.meta.env.VITE_MIDNIGHT_CONTRACT_ADDRESS as string) || '').trim();
+    Promise.all([
+      claimAPI.getProviders(),
+      claimAPI.getPolicies(),
+      claimAPI.getActiveMidnightContract().catch(() => null),
+    ])
+      .then(([loadedProviders, loadedPolicies, activeContract]) => {
         if (!active) return;
         if (loadedProviders.length > 0) setProviders(loadedProviders);
         setPolicies(loadedPolicies);
+        const resolved = envAddr || activeContract?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
+        if (resolved) setActiveMidnightContract(resolved);
       })
       .catch(() => {
         // Use fallback providers when backend is offline
@@ -196,6 +213,9 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
     setSettlementError(null);
   };
 
+  const connectedLaceApi = laceWalletService.getConnectedApi();
+  const canUseLiveMidnight = Boolean(connectedLaceApi && activeMidnightContract);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -209,6 +229,11 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
     setDuplicateInfo(null);
     setSettlementResult(null);
     setSettlementError(null);
+    setVerificationStage(
+      canUseLiveMidnight
+        ? 'Fetching ZK prover key & generating Midnight zero-knowledge proof via Lace...'
+        : 'Checking patient consent, spent nullifier, policy limit, and generating Midnight commitment.',
+    );
     setCurrentStep('verifying');
 
     try {
@@ -220,6 +245,58 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
       const attestationSignature = await sha256Hex(
         `hospital-attestation:${formData.providerId}:${formData.patientId}:${numericLkr}:${formData.serviceDate}:${documentHash || 'none'}`,
       );
+
+      const remainingCoverageLkr = activePolicy ? activePolicy.remainingCoverage : 500000;
+      let midnightProofPayload:
+        | {
+            contractAddress: string;
+            txHash: string;
+            blockHeight: string;
+            commitment: string;
+            nullifier: string;
+            networkId: string;
+          }
+        | undefined;
+
+      if (connectedLaceApi && activeMidnightContract && numericLkr <= remainingCoverageLkr) {
+        const consentRes = await claimAPI.getConsents(formData.patientId).catch(() => null);
+        if (consentRes && consentRes.providers[formData.providerId] === false) {
+          throw new Error(
+            `Patient ${formData.patientId} has revoked data-sharing consent for ${selectedProvider?.name || formData.providerId}.`,
+          );
+        }
+
+        setVerificationStage('Generating verifyClaim ZK proof and balancing transaction in Midnight Lace...');
+        const claimIdHint = `CLM-${formData.patientId}-${formData.providerId}-${formData.serviceDate}-${Date.now()}`;
+        const onChain = await proveAndSubmitClaim(
+          connectedLaceApi,
+          activeMidnightContract,
+          {
+            claimIdHint,
+            patientId: formData.patientId,
+            providerId: formData.providerId,
+            serviceDate: formData.serviceDate,
+            claimType: formData.claimType,
+            amountLkr: numericLkr,
+            policyRemainingCoverageLkr: remainingCoverageLkr,
+            documentHash: documentHash || undefined,
+            attestationSignature,
+            privateNotes: formData.metadata || formData.description,
+            walletAddress,
+          },
+          { provingMode },
+        );
+
+        midnightProofPayload = {
+          contractAddress: onChain.contractAddress,
+          txHash: onChain.txHash,
+          blockHeight: onChain.blockHeight,
+          commitment: onChain.commitmentHex,
+          nullifier: onChain.nullifierHex,
+          networkId: onChain.networkId,
+        };
+        setVerificationStage('Recording public Midnight ZK receipt & deducting policy limit on Express bridge...');
+      }
 
       const result = await claimAPI.verifyClaim({
         claimType: formData.claimType,
@@ -233,6 +310,8 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
         documentHash: documentHash || undefined,
         attestationSignature,
         walletAddress,
+        contractAddress: activeMidnightContract || undefined,
+        midnightProof: midnightProofPayload,
       });
 
       setVerificationResult(result);
@@ -321,9 +400,7 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
               <Loader2 className="h-8 w-8 animate-spin" />
             </div>
             <h3 className="text-2xl font-bold">Verifying Claim</h3>
-            <p className="mt-2 text-sm text-slate-600">
-              Checking patient consent, spent nullifier, policy limit, and generating Midnight commitment.
-            </p>
+            <p className="mt-2 text-sm text-slate-600">{verificationStage}</p>
             <div className="mt-6 space-y-2.5 text-left text-sm text-slate-600">
               {[
                 'Validating provider attestation & document hash',
@@ -381,6 +458,17 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
                   <p className="text-xs font-medium text-slate-500">Midnight ZK Proof Hash</p>
                   <p className="mt-1 break-all font-mono text-xs">{verificationResult.verificationHash}</p>
                 </div>
+                {verificationResult.proofMode === 'midnight-onchain' && verificationResult.txHash && (
+                  <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3.5 sm:col-span-2">
+                    <p className="text-xs font-medium text-indigo-800">Live Midnight On-Chain Proof Transaction</p>
+                    <p className="mt-1 break-all font-mono text-xs text-indigo-950">{verificationResult.txHash}</p>
+                    {verificationResult.midnightContractAddress && (
+                      <p className="mt-1 break-all font-mono text-[11px] text-indigo-700">
+                        Contract: {verificationResult.midnightContractAddress}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3.5 sm:col-span-2">
                   <p className="text-xs font-medium text-indigo-800">Spent Nullifier (Double-Claim Guard)</p>
                   <p className="mt-1 break-all font-mono text-xs text-indigo-950">{verificationResult.nullifier}</p>
@@ -718,6 +806,48 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
                 </CardContent>
               </Card>
             )}
+
+            <Card className="border-slate-200 bg-white shadow-sm">
+              <CardHeader>
+                <CardTitle className="text-base">Midnight ZK Execution Mode</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs text-slate-600">
+                <div
+                  className={`rounded-lg border p-3 ${
+                    canUseLiveMidnight
+                      ? 'border-indigo-200 bg-[#EEF2FF] text-indigo-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <p className="font-semibold">
+                    {canUseLiveMidnight ? 'Live Midnight On-Chain Proving' : 'Express Bridge Fallback Mode'}
+                  </p>
+                  <p className="mt-1 text-[11px]">
+                    {canUseLiveMidnight
+                      ? `Connected to Lace DApp Connector. Circuit verifyClaim will execute against ${activeMidnightContract?.slice(0, 12)}…`
+                      : connectedLaceApi
+                        ? 'Lace connected, but no claim_verifier contract is deployed yet. Deploy one in Role Portals → Insurer Setup to submit live proofs.'
+                        : 'Demo wallet active: proofs run via Express bridge / Docker Proof Server (:6300). Connect Midnight Lace for live on-chain submission.'}
+                  </p>
+                </div>
+                {canUseLiveMidnight && (
+                  <div>
+                    <Label htmlFor="claimProvingMode" className="text-xs text-slate-700">
+                      ZK Prover Backend
+                    </Label>
+                    <select
+                      id="claimProvingMode"
+                      value={provingMode}
+                      onChange={(e) => setProvingMode(e.target.value as MidnightProvingMode)}
+                      className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="lace">Lace DApp Prover (Browser)</option>
+                      <option value="proof-server">Local Docker Proof Server (:6300)</option>
+                    </select>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
 
             <Card className="border-slate-200 bg-white shadow-sm">
               <CardHeader>

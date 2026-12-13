@@ -8,21 +8,31 @@ import { Badge } from './ui/badge';
 import { Alert, AlertDescription } from './ui/alert';
 import {
   claimAPI,
+  type ActiveMidnightContractResponse,
   type AuditFeedResponse,
   type ContractBlueprintsResponse,
   type PolicyRecord,
   type ProviderInfo,
 } from '../lib/claim-api';
 import { resolveEscrowScriptAddress } from '../lib/cardano-service';
+import { laceWalletService } from '../lib/lace-wallet';
+import {
+  deployClaimVerifier,
+  fetchMidnightLedgerSnapshot,
+  type MidnightLedgerSnapshot,
+  type MidnightProvingMode,
+} from '../lib/midnight-service';
 import {
   Building2,
   CheckCircle,
   ExternalLink,
   Eye,
   Hospital,
+  Loader2,
   LockKeyhole,
   PlusCircle,
   RefreshCw,
+  Rocket,
   Shield,
   UserCheck,
 } from 'lucide-react';
@@ -49,6 +59,10 @@ const RolePortals: React.FC = () => {
   const [consents, setConsents] = useState<Record<string, boolean>>({});
   const [audit, setAudit] = useState<AuditFeedResponse>({ claims: [], events: [] });
   const [blueprints, setBlueprints] = useState<ContractBlueprintsResponse | null>(null);
+  const [activeContract, setActiveContract] = useState<ActiveMidnightContractResponse | null>(null);
+  const [ledgerSnapshot, setLedgerSnapshot] = useState<MidnightLedgerSnapshot | null>(null);
+  const [provingMode, setProvingMode] = useState<MidnightProvingMode>('lace');
+  const [isDeployingMidnight, setIsDeployingMidnight] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -57,25 +71,40 @@ const RolePortals: React.FC = () => {
   const [newPolicyTier, setNewPolicyTier] = useState('Executive Cashless');
   const [newPolicyLimit, setNewPolicyLimit] = useState('600000');
 
+  const envContractAddress = ((import.meta.env.VITE_MIDNIGHT_CONTRACT_ADDRESS as string) || '').trim() || null;
+  const resolvedMidnightContractAddress =
+    envContractAddress || activeContract?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
+
   const refreshAll = useCallback(async () => {
     setErrorMessage('');
     try {
-      const [loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints] = await Promise.all([
-        claimAPI.getPolicies(),
-        claimAPI.getProviders(),
-        claimAPI.getConsents(selectedPatient),
-        claimAPI.getAuditFeed(),
-        claimAPI.getContractBlueprints().catch(() => null),
-      ]);
+      const [loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints, loadedActive] =
+        await Promise.all([
+          claimAPI.getPolicies(),
+          claimAPI.getProviders(),
+          claimAPI.getConsents(selectedPatient),
+          claimAPI.getAuditFeed(),
+          claimAPI.getContractBlueprints().catch(() => null),
+          claimAPI.getActiveMidnightContract().catch(() => null),
+        ]);
       setPolicies(loadedPolicies);
       setProviders(loadedProviders);
       setConsents(loadedConsents.providers);
       setAudit(loadedAudit);
       setBlueprints(loadedBlueprints);
+      setActiveContract(loadedActive);
+
+      const targetAddr =
+        envContractAddress || loadedActive?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
+      const connectedApi = laceWalletService.getConnectedApi();
+      if (targetAddr && connectedApi) {
+        const snapshot = await fetchMidnightLedgerSnapshot(connectedApi, targetAddr);
+        setLedgerSnapshot(snapshot);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to reach Express bridge on :3001.');
     }
-  }, [selectedPatient]);
+  }, [envContractAddress, selectedPatient]);
 
   useEffect(() => {
     let active = true;
@@ -85,14 +114,16 @@ const RolePortals: React.FC = () => {
       claimAPI.getConsents(selectedPatient),
       claimAPI.getAuditFeed(),
       claimAPI.getContractBlueprints().catch(() => null),
+      claimAPI.getActiveMidnightContract().catch(() => null),
     ])
-      .then(([loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints]) => {
+      .then(([loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints, loadedActive]) => {
         if (!active) return;
         setPolicies(loadedPolicies);
         setProviders(loadedProviders);
         setConsents(loadedConsents.providers);
         setAudit(loadedAudit);
         setBlueprints(loadedBlueprints);
+        setActiveContract(loadedActive);
       })
       .catch((err) => {
         if (active) {
@@ -143,6 +174,146 @@ const RolePortals: React.FC = () => {
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to update consent');
     }
+  };
+
+  const handleDeployMidnightContract = async () => {
+    setIsDeployingMidnight(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      let connectedApi = laceWalletService.getConnectedApi();
+      if (!connectedApi) {
+        await laceWalletService.connect();
+        connectedApi = laceWalletService.getConnectedApi();
+      }
+      if (!connectedApi) {
+        throw new Error('Connect Midnight Lace wallet to deploy the Compact contract on-chain.');
+      }
+
+      const deployed = await deployClaimVerifier(connectedApi, { provingMode });
+      await claimAPI.deployContract({
+        contractAddress: deployed.contractAddress,
+        txHash: deployed.txHash,
+        blockHeight: deployed.blockHeight,
+        networkId: deployed.networkId,
+        mode: 'midnight-onchain',
+      });
+      setStatusMessage(
+        `Deployed claim_verifier to Midnight (${deployed.networkId}) at ${deployed.contractAddress} (Tx: ${deployed.txHash.slice(0, 14)}…).`,
+      );
+      await refreshAll();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to deploy claim_verifier contract to Midnight.');
+    } finally {
+      setIsDeployingMidnight(false);
+    }
+  };
+
+  const renderBlueprints = (allowDeploy: boolean) => {
+    if (!blueprints) return null;
+    return (
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="border-slate-200 bg-white shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Cardano Aiken Plutus {blueprints.cardano.plutusVersion || 'V3'} Blueprint
+            </CardTitle>
+            <CardDescription>
+              {blueprints.cardano.compiled
+                ? `Compiled with ${blueprints.cardano.compiler?.name || 'Aiken'} ${blueprints.cardano.compiler?.version || ''}`
+                : 'Run pnpm contracts:cardano:build to compile validators'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            {blueprints.cardano.validators.map((v) => (
+              <div key={v.title} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="font-mono font-bold text-slate-900">{v.title}</p>
+                <p className="mt-1 break-all font-mono text-[11px] text-slate-600">Script Hash: {v.hash}</p>
+                <p className="mt-0.5 break-all font-mono text-[11px] text-teal-800">
+                  Preprod Address: {resolveEscrowScriptAddress(v.compiledCode, 0)}
+                </p>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 bg-white shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-base">Midnight Compact ZK Contract</CardTitle>
+            <CardDescription>
+              {blueprints.midnight.compiled
+                ? `Compact ${blueprints.midnight.compilerVersion} (lang ${blueprints.midnight.languageVersion}, runtime ${blueprints.midnight.runtimeVersion})`
+                : 'Run pnpm contracts:midnight:build to compile circuits'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3">
+              <p className="font-semibold text-indigo-950">Active On-Chain Contract Address</p>
+              <p className="mt-0.5 break-all font-mono text-indigo-900">
+                {resolvedMidnightContractAddress || 'Not deployed yet (deploy below or set VITE_MIDNIGHT_CONTRACT_ADDRESS)'}
+              </p>
+              {ledgerSnapshot && (
+                <p className="mt-1 font-mono text-[11px] text-indigo-700">
+                  On-chain verified claims: {ledgerSnapshot.verifiedClaimsCount} · Spent nullifiers:{' '}
+                  {ledgerSnapshot.spentNullifiersCount}
+                </p>
+              )}
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="font-semibold text-slate-900">Exported Circuits & Private Witnesses</p>
+              <p className="mt-0.5 font-mono text-slate-700">
+                Circuits: {blueprints.midnight.circuits.join(', ') || 'None'}
+              </p>
+              <p className="mt-0.5 font-mono text-slate-600">
+                Witnesses: {blueprints.midnight.witnesses.join(', ') || 'None'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="font-semibold text-slate-900">Ledger State</p>
+              <p className="mt-0.5 font-mono text-slate-600">
+                {blueprints.midnight.ledger.map((l) => `${l.name}:${l.storage}`).join(', ') || 'None'}
+              </p>
+            </div>
+            {allowDeploy && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="deployProver" className="text-xs text-slate-600">
+                    Proving Provider
+                  </Label>
+                  <select
+                    id="deployProver"
+                    value={provingMode}
+                    onChange={(e) => setProvingMode(e.target.value as MidnightProvingMode)}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                  >
+                    <option value="lace">Lace DApp Prover</option>
+                    <option value="proof-server">Local Proof Server (:6300)</option>
+                  </select>
+                </div>
+                <Button
+                  type="button"
+                  onClick={handleDeployMidnightContract}
+                  disabled={isDeployingMidnight || !laceWalletService.isAvailable()}
+                  className="w-full bg-[#4338CA] text-white hover:bg-indigo-800"
+                >
+                  {isDeployingMidnight ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Deploying via Midnight Lace...
+                    </>
+                  ) : (
+                    <>
+                      <Rocket className="mr-2 h-4 w-4" />
+                      Deploy claim_verifier on Midnight
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    );
   };
 
   const tabs: Array<{ id: RoleTab; label: string; icon: typeof Shield }> = [
@@ -231,58 +402,7 @@ const RolePortals: React.FC = () => {
               </CardContent>
             </Card>
 
-            {blueprints && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <Card className="border-slate-200 bg-white shadow-sm">
-                  <CardHeader>
-                    <CardTitle className="text-base">Cardano Aiken Plutus {blueprints.cardano.plutusVersion || 'V3'} Blueprint</CardTitle>
-                    <CardDescription>
-                      {blueprints.cardano.compiled
-                        ? `Compiled with ${blueprints.cardano.compiler?.name || 'Aiken'} ${blueprints.cardano.compiler?.version || ''}`
-                        : 'Run pnpm contracts:cardano:build to compile validators'}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-xs">
-                    {blueprints.cardano.validators.map((v) => (
-                      <div key={v.title} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                        <p className="font-mono font-bold text-slate-900">{v.title}</p>
-                        <p className="mt-1 break-all font-mono text-[11px] text-slate-600">Script Hash: {v.hash}</p>
-                        <p className="mt-0.5 break-all font-mono text-[11px] text-teal-800">
-                          Preprod Address: {resolveEscrowScriptAddress(v.compiledCode, 0)}
-                        </p>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-
-                <Card className="border-slate-200 bg-white shadow-sm">
-                  <CardHeader>
-                    <CardTitle className="text-base">Midnight Compact ZK Contract</CardTitle>
-                    <CardDescription>
-                      {blueprints.midnight.compiled
-                        ? `Compact ${blueprints.midnight.compilerVersion} (lang ${blueprints.midnight.languageVersion})`
-                        : 'Run pnpm contracts:midnight:build to compile circuits'}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-2.5 text-xs">
-                    <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3">
-                      <p className="font-semibold text-indigo-950">Exported Circuits</p>
-                      <p className="mt-0.5 font-mono text-indigo-800">{blueprints.midnight.circuits.join(', ') || 'None'}</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <p className="font-semibold text-slate-900">Private Witnesses</p>
-                      <p className="mt-0.5 font-mono text-slate-600">{blueprints.midnight.witnesses.join(', ') || 'None'}</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <p className="font-semibold text-slate-900">Ledger State</p>
-                      <p className="mt-0.5 font-mono text-slate-600">
-                        {blueprints.midnight.ledger.map((l) => `${l.name}:${l.storage}`).join(', ') || 'None'}
-                      </p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            )}
+            {renderBlueprints(true)}
 
             <Card className="border-slate-200 bg-white shadow-sm">
               <CardHeader>
@@ -446,58 +566,7 @@ const RolePortals: React.FC = () => {
               </CardContent>
             </Card>
 
-            {blueprints && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <Card className="border-slate-200 bg-white shadow-sm">
-                  <CardHeader>
-                    <CardTitle className="text-base">Cardano Aiken Plutus {blueprints.cardano.plutusVersion || 'V3'} Blueprint</CardTitle>
-                    <CardDescription>
-                      {blueprints.cardano.compiled
-                        ? `Compiled with ${blueprints.cardano.compiler?.name || 'Aiken'} ${blueprints.cardano.compiler?.version || ''}`
-                        : 'Run pnpm contracts:cardano:build to compile validators'}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-xs">
-                    {blueprints.cardano.validators.map((v) => (
-                      <div key={v.title} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                        <p className="font-mono font-bold text-slate-900">{v.title}</p>
-                        <p className="mt-1 break-all font-mono text-[11px] text-slate-600">Script Hash: {v.hash}</p>
-                        <p className="mt-0.5 break-all font-mono text-[11px] text-teal-800">
-                          Preprod Address: {resolveEscrowScriptAddress(v.compiledCode, 0)}
-                        </p>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-
-                <Card className="border-slate-200 bg-white shadow-sm">
-                  <CardHeader>
-                    <CardTitle className="text-base">Midnight Compact ZK Contract</CardTitle>
-                    <CardDescription>
-                      {blueprints.midnight.compiled
-                        ? `Compact ${blueprints.midnight.compilerVersion} (lang ${blueprints.midnight.languageVersion})`
-                        : 'Run pnpm contracts:midnight:build to compile circuits'}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-2.5 text-xs">
-                    <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3">
-                      <p className="font-semibold text-indigo-950">Exported Circuits</p>
-                      <p className="mt-0.5 font-mono text-indigo-800">{blueprints.midnight.circuits.join(', ') || 'None'}</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <p className="font-semibold text-slate-900">Private Witnesses</p>
-                      <p className="mt-0.5 font-mono text-slate-600">{blueprints.midnight.witnesses.join(', ') || 'None'}</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <p className="font-semibold text-slate-900">Ledger State</p>
-                      <p className="mt-0.5 font-mono text-slate-600">
-                        {blueprints.midnight.ledger.map((l) => `${l.name}:${l.storage}`).join(', ') || 'None'}
-                      </p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            )}
+            {renderBlueprints(true)}
 
             <Card className="border-slate-200 bg-white shadow-sm">
               <CardHeader>
@@ -511,10 +580,20 @@ const RolePortals: React.FC = () => {
                     <div key={c.claimId} className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-bold">{c.claimId}</span>
-                        <Badge className="border border-teal-200 bg-[#F0FDFA] text-teal-800">{c.status}</Badge>
+                        <div className="flex items-center gap-2">
+                          {c.proofMode === 'midnight-onchain' && (
+                            <Badge className="border border-indigo-200 bg-[#EEF2FF] text-indigo-800">
+                              Midnight On-Chain
+                            </Badge>
+                          )}
+                          <Badge className="border border-teal-200 bg-[#F0FDFA] text-teal-800">{c.status}</Badge>
+                        </div>
                       </div>
                       <p className="break-all font-mono text-slate-600">ZK Hash: {c.verificationHash}</p>
                       {c.nullifier && <p className="break-all font-mono text-indigo-800">Nullifier: {c.nullifier}</p>}
+                      {c.midnightTxHash && (
+                        <p className="break-all font-mono text-slate-700">Midnight Tx: {c.midnightTxHash}</p>
+                      )}
                       {c.settlementExplorerUrl && (
                         <a
                           href={c.settlementExplorerUrl}
