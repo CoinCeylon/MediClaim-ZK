@@ -1,7 +1,7 @@
 services:
   proof-server:
-    image: "midnightnetwork/proof-server:4.0.0"
-    command: ["midnight-proof-server --network testnet"]
+    image: "midnightntwrk/proof-server:9.0.2"
+    command: ["midnight-proof-server", "--network", "${MIDNIGHT_NETWORK:-preprod}"]
     restart: on-failure
     ports:
       - "6300:6300"
@@ -9,6 +9,11 @@ services:
       RUST_BACKTRACE: "full"
     volumes:
       - proof_server_params:/.cache/midnight/zk-params
+    healthcheck:
+      test: ["CMD-SHELL", "echo > /dev/tcp/127.0.0.1/6300"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
 
 volumes:
   proof_server_params:

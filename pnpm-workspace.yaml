@@ -4,4 +4,6 @@ packages:
 
 allowBuilds:
   chacha-native: false
+  classic-level: false
+  msgpackr-extract: false
   esbuild: true
