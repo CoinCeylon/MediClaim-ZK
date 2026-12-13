@@ -1,0 +1,38 @@
+pragma language_version >= 0.21;
+
+import CompactStandardLibrary;
+
+export ledger verifiedClaimsCount: Counter;
+export ledger spentNullifiers: Set<Bytes<32>>;
+export ledger verifiedCommitments: Set<Bytes<32>>;
+
+witness patientSecret(): Bytes<32>;
+witness diagnosisHash(): Bytes<32>;
+witness claimAmount(): Uint<64>;
+witness policyRemainingCoverage(): Uint<64>;
+witness providerAttestation(): Bytes<32>;
+
+export circuit verifyClaim(claimId: Bytes<32>, serviceTag: Bytes<32>): Bytes<32> {
+  const amount = claimAmount();
+  const remaining = policyRemainingCoverage();
+  assert(amount > 0, "Claim amount must be positive");
+  assert(amount <= remaining, "Claim amount exceeds remaining policy coverage");
+
+  const nullifier = persistentHash<Vector<2, Bytes<32>>>([patientSecret(), serviceTag]);
+  const publicNullifier = disclose(nullifier);
+  assert(!spentNullifiers.member(publicNullifier), "Duplicate claim: nullifier already spent");
+
+  spentNullifiers.insert(publicNullifier);
+
+  const commitment = persistentHash<Vector<4, Bytes<32>>>([
+    claimId,
+    nullifier,
+    diagnosisHash(),
+    providerAttestation()
+  ]);
+  const publicCommitment = disclose(commitment);
+  verifiedCommitments.insert(publicCommitment);
+  verifiedClaimsCount.increment(1);
+
+  return publicCommitment;
+}

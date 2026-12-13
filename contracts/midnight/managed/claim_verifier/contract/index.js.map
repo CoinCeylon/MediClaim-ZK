@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "file": "index.js",
+  "sourceRoot": "../../../../../",
+  "sources": ["contracts/midnight/claim_verifier.compact", "compiler/standard-library.compact"],
+  "names": [],
+  "mappings": ";;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;EAAA;;;;;;;;;;;;;;;;;;;;;;;;;MAcA,AAAA,WAuBC;;;;;cAvB0B,SAAkB;cAAE,YAAqB;;;;;;;;;;;;;;;;;;;;;;;;;yCAAzC,SAAkB,+BAAE,YAAqB;;;;;;;;;mDAAzC,SAAkB;mDAAE,YAAqB;;;;OAuBnE;;;;GACA;EAtCD;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;IAIA;;;;;;;;;yEAA2C;IAC3C;;;;;;;;;;yEAA8C;IAC9C;;;;;;;;;;yEAAkD;;;;;;;GAgCjD;ECtCD,AAAA,kBAAA;oEAAA;;;EAAA,AAAA,kBAAA;oEAAA;;;EDQA,AAAA,gBAAmC;;0DAAnC,aAAmC;;;;;;;;;;;;;;GAAA;EACnC,AAAA,gBAAmC;;0DAAnC,aAAmC;;;;;;;;;;;;;;GAAA;EACnC,AAAA,cAAgC;;0DAAhC,WAAgC;;;;;;;;;;;;;;GAAA;EAChC,AAAA,0BAA4C;;0DAA5C,uBAA4C;;;;;;;;;;;;;;GAAA;EAC5C,AAAA,sBAAyC;;0DAAzC,mBAAyC;;;;;;;;;;;;;;GAAA;EAEzC,AAAA,oBAuBC,4BAvB0B,SAAkB,EAAE,YAAqB;UAC5D,QAAsB;UACtB,WAAqC;;4BACpC,QAAM;4BACN,QAAM,IAAI,WAAS;;UAEpB,WAA+E;;gDAAZ,YAAU;UAC7E,iBAAqC,GAAV,WAAS;qDAClC;;;;;;;;;;;4KAAuB,iBAAe;;;;0HAAvB;;IAEvB;;;;;;;;;;2HAAuB,iBAAe;;;;;wEAAvB;UAET,YAKJ,2BAJA,SAAO;iDACP,WAAS;;;;;UAIL,kBAAuC,GAAX,YAAU;IAC5C;;;;;;;;;;2HAA2B,kBAAgB;;;;;wEAAxB;UACnB,KAAmB;IAAnB;;;;;;;;;;6FAAA,KAAmB;;;;wEAAA;WAEZ,kBAAgB;GACxB;;;;;;;;;;;;;;;;IAjCD;qCAAA;;;;;;;;;;;0GAA2C;KAAA;IAC3C;;;;;uCAAA;;;;;;;;;;;;;;;;4GAA8C;;;;;;uCAA9C;;;;;;;;;;;;4GAA8C;;;;;;;;;;;;;;uCAA9C;;;;;;;;;;;;;;;4GAA8C;;;;;;;;;KAAA;IAC9C;;;;;uCAAA;;;;;;;;;;;;;;;;4GAAkD;;;;;;uCAAlD;;;;;;;;;;;;4GAAkD;;;;;;;;;;;;;;uCAAlD;;;;;;;;;;;;;;;4GAAkD;;;;;;;;;KAAA;;;;;;;;;;;;;;;;;;;;;;;;"
+}

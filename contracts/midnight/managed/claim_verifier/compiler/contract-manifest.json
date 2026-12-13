@@ -1,0 +1,59 @@
+{
+  "manifest-version": "1",
+  "compiler-version": "0.37.0",
+  "compiler-commit": "60d8bf03033698ffcad47d905f861fcfae639859",
+  "language-version": "0.29.0",
+  "runtime-version": "0.22.0",
+  "compiler": {
+    "type": "directory",
+    "contract-info.json": {
+      "type": "file",
+      "size": 2049,
+      "hash": "b8d0bd5ef9172e39c5807303b614ccab2d156304d89b47a5f3e852771d9c0659"
+    }
+  },
+  "contract": {
+    "type": "directory",
+    "index.d.ts": {
+      "type": "file",
+      "size": 2393,
+      "hash": "51073c9af573ceec83657963225c81769067075b0748ef6176d70fbcc3d06e9d"
+    },
+    "index.js": {
+      "type": "file",
+      "size": 40527,
+      "hash": "3a28983993f18cd13b15daade36c5b9ff9915c2be08723cd15d63db384c2c88a"
+    },
+    "index.js.map": {
+      "type": "file",
+      "size": 1608,
+      "hash": "09d2a95549a920ceb3884feb4110692449c59f8c065e780ea975f0f911ea2b79"
+    }
+  },
+  "zkir": {
+    "type": "directory",
+    "verifyClaim.bzkir": {
+      "type": "file",
+      "size": 1252,
+      "hash": "759b43011d92fe38025c38c3d28f18e18387f38714d5520ff8f4ecc27746cc65"
+    },
+    "verifyClaim.zkir": {
+      "type": "file",
+      "size": 4919,
+      "hash": "44211abc9777b5291c0323f1b0a947038ff5d9b1365fa3602bede97c534d7837"
+    }
+  },
+  "keys": {
+    "type": "directory",
+    "verifyClaim.prover": {
+      "type": "file",
+      "size": 22550004,
+      "hash": "0a39254602a69e15cfc1907df4b8e975029328d520a8bc1a42d82c44db9c1bff"
+    },
+    "verifyClaim.verifier": {
+      "type": "file",
+      "size": 2121,
+      "hash": "2b21641d4ee0978722945b9a5badb0306b96defd458f481d474eb44b5c1bca69"
+    }
+  }
+}
