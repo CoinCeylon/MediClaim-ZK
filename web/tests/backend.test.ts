@@ -205,4 +205,114 @@ describe('MediClaim Express API Bridge', () => {
     expect(bp.midnight.compiled).toBe(true);
     expect(bp.midnight.circuits).toContain('verifyClaim');
   });
+
+  it('serves whitelisted Midnight ZK artifacts and blocks traversal or unexported paths', async () => {
+    const bzkirRes = await fetch(`${baseUrl}/api/contracts/midnight-assets/zkir/verifyClaim.bzkir`);
+    expect(bzkirRes.status).toBe(200);
+    const bytes = new Uint8Array(await bzkirRes.arrayBuffer());
+    expect(bytes.length).toBeGreaterThan(100);
+
+    const infoRes = await fetch(`${baseUrl}/api/contracts/midnight-assets/compiler/contract-info.json`);
+    expect(infoRes.status).toBe(200);
+
+    const blockedRes = await fetch(`${baseUrl}/api/contracts/midnight-assets/contract/index.js`);
+    expect(blockedRes.status).toBe(404);
+
+    const traversalRes = await fetch(`${baseUrl}/api/contracts/midnight-assets/keys/%2e%2e/app.cjs`);
+    expect([400, 404]).toContain(traversalRes.status);
+  });
+
+  it('registers active Midnight contract and records live midnight-onchain proof receipts', async () => {
+    const contractAddress = '0200deadbeef'.padEnd(64, '0');
+    const deployTxHash = '11'.repeat(32);
+
+    const deployRes = await fetch(`${baseUrl}/api/contract/deploy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contractAddress,
+        txHash: deployTxHash,
+        blockHeight: '42001',
+        networkId: 'preprod',
+        mode: 'midnight-onchain',
+      }),
+    });
+    expect(deployRes.status).toBe(200);
+
+    const activeRes = await fetch(`${baseUrl}/api/contract/active`);
+    expect(activeRes.status).toBe(200);
+    const activeBody = (await activeRes.json()) as { active: boolean; contractAddress: string; mode: string };
+    expect(activeBody.active).toBe(true);
+    expect(activeBody.contractAddress).toBe(contractAddress);
+    expect(activeBody.mode).toBe('midnight-onchain');
+
+    const commitment = 'cc'.repeat(32);
+    const nullifier = 'dd'.repeat(32);
+    const midnightTxHash = 'ee'.repeat(32);
+
+    const verifyRes = await fetch(`${baseUrl}/api/claims/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        claimType: 2,
+        amount: '10000',
+        serviceDate: '2026-12-10',
+        providerId: 'DENTIST_004',
+        patientId: 'PATIENT_003',
+        contractAddress,
+        midnightProof: {
+          contractAddress,
+          txHash: midnightTxHash,
+          blockHeight: '42005',
+          commitment,
+          nullifier,
+          networkId: 'preprod',
+        },
+      }),
+    });
+    expect(verifyRes.status).toBe(200);
+    const verified = (await verifyRes.json()) as {
+      claimId: string;
+      proofMode: string;
+      verificationHash: string;
+      nullifier: string;
+      txHash: string;
+      midnightContractAddress: string;
+      remainingCoverage: number;
+    };
+    expect(verified.proofMode).toBe('midnight-onchain');
+    expect(verified.verificationHash).toBe(commitment);
+    expect(verified.nullifier).toBe(nullifier);
+    expect(verified.txHash).toBe(midnightTxHash);
+    expect(verified.midnightContractAddress).toBe(contractAddress);
+    expect(verified.remainingCoverage).toBe(240000);
+
+    // Duplicate claim with same nullifier must be rejected with 409
+    const dupRes = await fetch(`${baseUrl}/api/claims/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        claimType: 2,
+        amount: '10000',
+        serviceDate: '2026-12-10',
+        providerId: 'DENTIST_004',
+        patientId: 'PATIENT_003',
+        midnightProof: {
+          contractAddress,
+          txHash: 'ff'.repeat(32),
+          commitment,
+          nullifier,
+        },
+      }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    const auditRes = await fetch(`${baseUrl}/api/audit`);
+    const audit = (await auditRes.json()) as {
+      claims: Array<{ claimId: string; proofMode: string; midnightTxHash: string | null }>;
+    };
+    const recorded = audit.claims.find((c) => c.claimId === verified.claimId);
+    expect(recorded?.proofMode).toBe('midnight-onchain');
+    expect(recorded?.midnightTxHash).toBe(midnightTxHash);
+  });
 });

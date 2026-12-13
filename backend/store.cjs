@@ -87,6 +87,7 @@ function createInitialState() {
   return {
     claimsByWallet: {},
     contracts: {},
+    activeMidnightContract: null,
     nullifiers: {},
     policies: DEFAULT_POLICIES.map((policy) => ({ ...policy })),
     consents: buildDefaultConsents(),

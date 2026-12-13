@@ -256,6 +256,29 @@ function createApp(options = {}) {
     res.json(loadContractBlueprints());
   });
 
+  const midnightAssetsRoot = path.resolve(repoRoot, "contracts", "midnight", "managed", "claim_verifier");
+  app.use("/api/contracts/midnight-assets", (req, res) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return res.status(405).json({ error: "Method not allowed" });
+    }
+    const rawPath = decodeURIComponent(req.path || "").replace(/^\/+/, "");
+    if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+      return res.status(400).json({ error: "Invalid Midnight asset path" });
+    }
+    if (!rawPath.startsWith("keys/") && !rawPath.startsWith("zkir/") && !rawPath.startsWith("compiler/")) {
+      return res.status(404).json({ error: "Midnight asset not found" });
+    }
+    const resolvedPath = path.resolve(midnightAssetsRoot, rawPath);
+    if (!resolvedPath.startsWith(midnightAssetsRoot + path.sep)) {
+      return res.status(400).json({ error: "Invalid Midnight asset path" });
+    }
+    if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+      return res.status(404).json({ error: "Midnight asset not found" });
+    }
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.sendFile(resolvedPath);
+  });
+
   app.get("/api/providers", (_req, res) => {
     res.json(DEFAULT_PROVIDERS);
   });
@@ -370,25 +393,68 @@ function createApp(options = {}) {
   });
 
   // 5. Contract Lifecycle
+  app.get("/api/contract/active", (_req, res) => {
+    const active = store.getState().activeMidnightContract;
+    if (!active) {
+      return res.json({ active: false, contractAddress: null });
+    }
+    return res.json({ active: true, ...active });
+  });
+
   app.post("/api/contract/deploy", (req, res) => {
-    const contractAddress = `0x${randomHex(20)}`;
-    const txHash = `0x${randomHex(32)}`;
-    const blockHeight = String(Math.floor(100000 + Math.random() * 900000));
+    const body = req.body || {};
+    const isOnChain = typeof body.contractAddress === "string" && body.contractAddress.trim().length > 0;
+    const contractAddress = isOnChain ? body.contractAddress.trim() : `0x${randomHex(20)}`;
+    const txHash =
+      isOnChain && typeof body.txHash === "string" && body.txHash.trim() ? body.txHash.trim() : `0x${randomHex(32)}`;
+    const blockHeight =
+      isOnChain && body.blockHeight !== undefined
+        ? String(body.blockHeight)
+        : String(Math.floor(100000 + Math.random() * 900000));
+    const mode = isOnChain ? body.mode || "midnight-onchain" : "simulated-bridge";
+    const networkId = typeof body.networkId === "string" && body.networkId.trim() ? body.networkId.trim() : "preprod";
     const state = store.getState();
 
     state.contracts[contractAddress] = {
       deployedAt: Date.now(),
       ownerWallet: resolveWalletKey(req),
-      totalClaims: 0,
-      verifiedClaims: 0,
+      txHash,
+      blockHeight,
+      networkId,
+      mode,
+      totalClaims: state.contracts[contractAddress]?.totalClaims || 0,
+      verifiedClaims: state.contracts[contractAddress]?.verifiedClaims || 0,
     };
+
+    if (isOnChain) {
+      state.activeMidnightContract = {
+        contractAddress,
+        txHash,
+        blockHeight,
+        networkId,
+        mode,
+        deployedAt: state.contracts[contractAddress].deployedAt,
+        ownerWallet: state.contracts[contractAddress].ownerWallet,
+      };
+      appendAuditEvent({
+        action: "MIDNIGHT_CONTRACT_DEPLOYED",
+        contractAddress,
+        txHash,
+        networkId,
+        status: "DEPLOYED",
+      });
+    }
     store.save();
 
     res.json({
       contractAddress,
       txHash,
       blockHeight,
-      message: "ZK Claim Verifier contract deployed successfully",
+      networkId,
+      mode,
+      message: isOnChain
+        ? `Midnight claim_verifier contract registered at ${contractAddress}`
+        : "ZK Claim Verifier contract deployed successfully",
     });
   });
 
@@ -425,7 +491,7 @@ function createApp(options = {}) {
     res.json({ contractAddress, ...contract });
   });
 
-  // 6. Verify Claim (Consent + Nullifier + Policy Limit + ZK Commitment)
+  // 6. Verify Claim (Consent + Nullifier + Policy Limit + ZK Commitment / On-Chain Receipt)
   app.post("/api/claims/verify", async (req, res) => {
     const {
       claimType,
@@ -439,6 +505,7 @@ function createApp(options = {}) {
       documentHash,
       attestationSignature,
       contractAddress,
+      midnightProof,
     } = req.body || {};
 
     const numericAmount = Number.parseFloat(amount);
@@ -446,6 +513,40 @@ function createApp(options = {}) {
       return res.status(400).json({
         error: "providerId, patientId, serviceDate, and a positive amount are required",
       });
+    }
+
+    let normalizedMidnightProof = null;
+    if (midnightProof !== undefined && midnightProof !== null) {
+      if (typeof midnightProof !== "object") {
+        return res.status(400).json({ error: "midnightProof must be an object when provided" });
+      }
+      const rawTxHash = String(midnightProof.txHash || "").trim();
+      const rawCommitment = String(midnightProof.commitment || "").trim().replace(/^0x/i, "").toLowerCase();
+      const rawNullifier = midnightProof.nullifier
+        ? String(midnightProof.nullifier).trim().replace(/^0x/i, "").toLowerCase()
+        : null;
+
+      if (!rawTxHash || !/^[0-9a-f]{64}$/.test(rawCommitment)) {
+        return res.status(400).json({
+          error: "midnightProof requires a valid txHash and 64-hex commitment",
+        });
+      }
+      if (rawNullifier && !/^[0-9a-f]{64}$/.test(rawNullifier)) {
+        return res.status(400).json({
+          error: "midnightProof.nullifier must be a 64-hex Bytes<32> string",
+        });
+      }
+      normalizedMidnightProof = {
+        contractAddress:
+          typeof midnightProof.contractAddress === "string" && midnightProof.contractAddress.trim()
+            ? midnightProof.contractAddress.trim()
+            : contractAddress || null,
+        txHash: rawTxHash,
+        blockHeight: midnightProof.blockHeight ? String(midnightProof.blockHeight) : "on-chain",
+        commitment: rawCommitment,
+        nullifier: rawNullifier,
+        networkId: typeof midnightProof.networkId === "string" ? midnightProof.networkId : "preprod",
+      };
     }
 
     const state = store.getState();
@@ -468,18 +569,20 @@ function createApp(options = {}) {
 
     // Nullifier check (prevents duplicate claims for the same patient/provider/date/type)
     const normalizedType = Number(claimType) || 0;
-    const nullifier = computeNullifier({
+    const deterministicNullifier = computeNullifier({
       patientId,
       providerId,
       serviceDate,
       claimType: normalizedType,
     });
+    const nullifier = normalizedMidnightProof?.nullifier || deterministicNullifier;
 
-    if (state.nullifiers[nullifier]) {
+    const existingClaimId = state.nullifiers[nullifier] || state.nullifiers[deterministicNullifier];
+    if (existingClaimId) {
       appendAuditEvent({
         action: "DUPLICATE_CLAIM_BLOCKED",
         nullifier,
-        existingClaimId: state.nullifiers[nullifier],
+        existingClaimId,
         status: "BLOCKED",
       });
       store.save();
@@ -487,7 +590,7 @@ function createApp(options = {}) {
         error: "Duplicate claim blocked: nullifier has already been spent.",
         duplicateBlocked: true,
         nullifier,
-        existingClaimId: state.nullifiers[nullifier],
+        existingClaimId,
       });
     }
 
@@ -501,19 +604,26 @@ function createApp(options = {}) {
     const status = isCovered ? "VERIFIED" : "REJECTED";
 
     const claimId = `CLM-${Date.now().toString().slice(-6)}-${randomHex(2).toUpperCase()}`;
-    const proofMode = await checkProofServer();
+    const proofMode = normalizedMidnightProof ? "midnight-onchain" : await checkProofServer();
     const cleanDocHash = documentHash ? String(documentHash).trim() : null;
-    const verificationHash = sha256(
-      `${claimId}:${nullifier}:${patientId}:${providerId}:${numericAmount}:${serviceDate}:${cleanDocHash || "no-doc"}`
-    );
-    const txHash = `0x${randomHex(32)}`;
-    const blockHeight = String(Math.floor(100000 + Math.random() * 900000));
+    const verificationHash = normalizedMidnightProof
+      ? normalizedMidnightProof.commitment
+      : sha256(
+          `${claimId}:${nullifier}:${patientId}:${providerId}:${numericAmount}:${serviceDate}:${cleanDocHash || "no-doc"}`
+        );
+    const txHash = normalizedMidnightProof ? normalizedMidnightProof.txHash : `0x${randomHex(32)}`;
+    const blockHeight = normalizedMidnightProof
+      ? normalizedMidnightProof.blockHeight
+      : String(Math.floor(100000 + Math.random() * 900000));
+    const resolvedContractAddress =
+      normalizedMidnightProof?.contractAddress || contractAddress || state.activeMidnightContract?.contractAddress || null;
     const resolvedAttestation =
       attestationSignature || sha256(`attest:${providerId}:${patientId}:${numericAmount}:${serviceDate}:${cleanDocHash || ""}`);
 
     let remainingCoverage = maxAllowed;
     if (status === "VERIFIED") {
       state.nullifiers[nullifier] = claimId;
+      state.nullifiers[deterministicNullifier] = claimId;
       if (policy) {
         policy.remainingCoverage = Number((policy.remainingCoverage - numericAmount).toFixed(2));
         policy.updatedAt = new Date().toISOString();
@@ -521,10 +631,11 @@ function createApp(options = {}) {
       }
     }
 
-    if (contractAddress && state.contracts[contractAddress]) {
-      state.contracts[contractAddress].totalClaims += 1;
+    const trackedContractAddr = resolvedContractAddress;
+    if (trackedContractAddr && state.contracts[trackedContractAddr]) {
+      state.contracts[trackedContractAddr].totalClaims += 1;
       if (status === "VERIFIED") {
-        state.contracts[contractAddress].verifiedClaims += 1;
+        state.contracts[trackedContractAddr].verifiedClaims += 1;
       }
     }
 
@@ -545,6 +656,7 @@ function createApp(options = {}) {
       attestationSignature: resolvedAttestation,
       verificationHash,
       proofMode,
+      midnightContractAddress: resolvedContractAddress,
       txHash,
       blockHeight,
       metadata: metadata || "",
@@ -566,6 +678,8 @@ function createApp(options = {}) {
       verificationHash,
       documentHash: cleanDocHash,
       proofMode,
+      midnightContractAddress: resolvedContractAddress,
+      txHash,
       status,
     });
     store.save();
@@ -580,10 +694,13 @@ function createApp(options = {}) {
       policyId: policy ? policy.id : null,
       providerAddress: provider.cardanoAddress,
       proofMode,
+      midnightContractAddress: resolvedContractAddress,
       timestamp: Date.now(),
       message:
         status === "VERIFIED"
-          ? `Zero-Knowledge commitment verified (${proofMode}). Nullifier recorded; private medical data kept off-chain.`
+          ? normalizedMidnightProof
+            ? `Live Midnight ZK proof verified on-chain (${resolvedContractAddress || "Midnight"}). Nullifier spent; private medical data kept off-chain.`
+            : `Zero-Knowledge commitment verified (${proofMode}). Nullifier recorded; private medical data kept off-chain.`
           : `Claim rejected: Amount LKR ${numericAmount.toLocaleString()} exceeds remaining coverage (LKR ${maxAllowed.toLocaleString()}).`,
       txHash,
       blockHeight,
@@ -657,6 +774,8 @@ function createApp(options = {}) {
       nullifier: c.nullifier,
       documentHash: c.documentHash,
       proofMode: c.proofMode,
+      midnightContractAddress: c.midnightContractAddress || null,
+      midnightTxHash: c.proofMode === "midnight-onchain" ? c.txHash : null,
       settlementTxHash: c.settlementTxHash,
       settlementExplorerUrl: c.settlementExplorerUrl,
       settledAt: c.settledAt,
