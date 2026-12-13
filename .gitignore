@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.vite/
+build/
+artifacts/
+coverage/
+*.tsbuildinfo
+
+# Local environment & runtime data
+.env
+.env.*
+!**/.env.example
+*.log
+backend/data/
+
+# Large generated ZK proving keys (rebuilt via pnpm contracts:midnight:build)
+*.prover
+
+# Local AI knowledge graph & non-pnpm lockfiles
+graphify-out/
+package-lock.json
+yarn.lock
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db

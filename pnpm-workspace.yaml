@@ -1,0 +1,7 @@
+packages:
+  - "web"
+  - "backend"
+
+allowBuilds:
+  chacha-native: false
+  esbuild: true

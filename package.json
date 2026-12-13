@@ -1,0 +1,29 @@
+{
+  "name": "mediclaim-zk",
+  "version": "0.1.0",
+  "license": "APACHE-2.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "scripts": {
+    "dev:ui": "pnpm --filter web dev",
+    "dev:backend": "pnpm --filter backend dev",
+    "build": "pnpm --filter web build",
+    "preview": "pnpm --filter web preview",
+    "typecheck": "pnpm --filter web typecheck",
+    "test": "pnpm --filter web test",
+    "lint": "oxlint -c .oxlintrc.json web/src web/tests backend",
+    "lint:fix": "oxlint -c .oxlintrc.json --fix web/src web/tests backend",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
+    "proof-server:up": "wsl -d Ubuntu -- docker compose up -d proof-server",
+    "proof-server:down": "wsl -d Ubuntu -- docker compose down",
+    "contracts:cardano:check": "aiken check contracts/cardano",
+    "contracts:cardano:build": "aiken build contracts/cardano",
+    "contracts:midnight:build": "wsl -d Ubuntu -- bash -lc \"cd /mnt/e/projects/unihack/MediClaim-ZK && /mnt/d/bin/compact compile contracts/midnight/claim_verifier.compact contracts/midnight/managed/claim_verifier\""
+  },
+  "devDependencies": {
+    "oxlint": "^1.97.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
+  }
+}
