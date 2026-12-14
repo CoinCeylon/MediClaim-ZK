@@ -10,11 +10,16 @@ import {
   claimAPI,
   type ActiveMidnightContractResponse,
   type AuditFeedResponse,
+  type CardanoEscrowRecord,
   type ContractBlueprintsResponse,
   type PolicyRecord,
   type ProviderInfo,
 } from '../lib/claim-api';
-import { resolveEscrowScriptAddress } from '../lib/cardano-service';
+import {
+  cardanoService,
+  hasBlockfrostConfigured,
+  resolveEscrowScriptAddress,
+} from '../lib/cardano-service';
 import { laceWalletService } from '../lib/lace-wallet';
 import {
   deployClaimVerifier,
@@ -25,6 +30,7 @@ import {
 import {
   Building2,
   CheckCircle,
+  Coins,
   ExternalLink,
   Eye,
   Hospital,
@@ -33,6 +39,7 @@ import {
   PlusCircle,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Shield,
   UserCheck,
 } from 'lucide-react';
@@ -58,11 +65,16 @@ const RolePortals: React.FC = () => {
   const [selectedPatient, setSelectedPatient] = useState('PATIENT_001');
   const [consents, setConsents] = useState<Record<string, boolean>>({});
   const [audit, setAudit] = useState<AuditFeedResponse>({ claims: [], events: [] });
+  const [escrows, setEscrows] = useState<CardanoEscrowRecord[]>([]);
   const [blueprints, setBlueprints] = useState<ContractBlueprintsResponse | null>(null);
   const [activeContract, setActiveContract] = useState<ActiveMidnightContractResponse | null>(null);
   const [ledgerSnapshot, setLedgerSnapshot] = useState<MidnightLedgerSnapshot | null>(null);
   const [provingMode, setProvingMode] = useState<MidnightProvingMode>('lace');
   const [isDeployingMidnight, setIsDeployingMidnight] = useState(false);
+  const [lockingPolicyId, setLockingPolicyId] = useState<string | null>(null);
+  const [isLockingEscrow, setIsLockingEscrow] = useState(false);
+  const [refundingEscrowId, setRefundingEscrowId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -71,6 +83,16 @@ const RolePortals: React.FC = () => {
   const [newPolicyTier, setNewPolicyTier] = useState('Executive Cashless');
   const [newPolicyLimit, setNewPolicyLimit] = useState('600000');
 
+  // Insurer new Cardano escrow form
+  const [escrowProviderId, setEscrowProviderId] = useState('HOSPITAL_001');
+  const [escrowPolicyId, setEscrowPolicyId] = useState('POL-SL-2048');
+  const [escrowMaxAda, setEscrowMaxAda] = useState('25');
+  const [escrowDeadlineHours, setEscrowDeadlineHours] = useState('24');
+
+  const blockfrostReady = hasBlockfrostConfigured();
+  const escrowBlueprint = blueprints?.cardano.validators.find((v) => v.title === 'claim_escrow.claim_escrow.spend');
+  const policyBlueprint = blueprints?.cardano.validators.find((v) => v.title === 'policy_nft.policy_nft.spend');
+
   const envContractAddress = ((import.meta.env.VITE_MIDNIGHT_CONTRACT_ADDRESS as string) || '').trim() || null;
   const resolvedMidnightContractAddress =
     envContractAddress || activeContract?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
@@ -78,21 +100,31 @@ const RolePortals: React.FC = () => {
   const refreshAll = useCallback(async () => {
     setErrorMessage('');
     try {
-      const [loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints, loadedActive] =
-        await Promise.all([
-          claimAPI.getPolicies(),
-          claimAPI.getProviders(),
-          claimAPI.getConsents(selectedPatient),
-          claimAPI.getAuditFeed(),
-          claimAPI.getContractBlueprints().catch(() => null),
-          claimAPI.getActiveMidnightContract().catch(() => null),
-        ]);
+      const [
+        loadedPolicies,
+        loadedProviders,
+        loadedConsents,
+        loadedAudit,
+        loadedBlueprints,
+        loadedActive,
+        loadedEscrows,
+      ] = await Promise.all([
+        claimAPI.getPolicies(),
+        claimAPI.getProviders(),
+        claimAPI.getConsents(selectedPatient),
+        claimAPI.getAuditFeed(),
+        claimAPI.getContractBlueprints().catch(() => null),
+        claimAPI.getActiveMidnightContract().catch(() => null),
+        claimAPI.getCardanoEscrows().catch(() => []),
+      ]);
       setPolicies(loadedPolicies);
       setProviders(loadedProviders);
       setConsents(loadedConsents.providers);
       setAudit(loadedAudit);
       setBlueprints(loadedBlueprints);
       setActiveContract(loadedActive);
+      setEscrows(loadedEscrows);
+      setNowMs(Date.now());
 
       const targetAddr =
         envContractAddress || loadedActive?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
@@ -115,16 +147,28 @@ const RolePortals: React.FC = () => {
       claimAPI.getAuditFeed(),
       claimAPI.getContractBlueprints().catch(() => null),
       claimAPI.getActiveMidnightContract().catch(() => null),
+      claimAPI.getCardanoEscrows().catch(() => []),
     ])
-      .then(([loadedPolicies, loadedProviders, loadedConsents, loadedAudit, loadedBlueprints, loadedActive]) => {
-        if (!active) return;
-        setPolicies(loadedPolicies);
-        setProviders(loadedProviders);
-        setConsents(loadedConsents.providers);
-        setAudit(loadedAudit);
-        setBlueprints(loadedBlueprints);
-        setActiveContract(loadedActive);
-      })
+      .then(
+        ([
+          loadedPolicies,
+          loadedProviders,
+          loadedConsents,
+          loadedAudit,
+          loadedBlueprints,
+          loadedActive,
+          loadedEscrows,
+        ]) => {
+          if (!active) return;
+          setPolicies(loadedPolicies);
+          setProviders(loadedProviders);
+          setConsents(loadedConsents.providers);
+          setAudit(loadedAudit);
+          setBlueprints(loadedBlueprints);
+          setActiveContract(loadedActive);
+          setEscrows(loadedEscrows);
+        },
+      )
       .catch((err) => {
         if (active) {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to reach Express bridge on :3001.');
@@ -206,6 +250,111 @@ const RolePortals: React.FC = () => {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to deploy claim_verifier contract to Midnight.');
     } finally {
       setIsDeployingMidnight(false);
+    }
+  };
+
+  const handleLockPolicyOnCardano = async (policy: PolicyRecord) => {
+    if (!policyBlueprint) {
+      setErrorMessage('Cardano policy_nft blueprint is not loaded.');
+      return;
+    }
+    setLockingPolicyId(policy.id);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const lockRes = await cardanoService.lockPolicyOnCardano({
+        policyCompiledCode: policyBlueprint.compiledCode,
+        policyId: policy.id,
+        coverageLimitLkr: policy.coverageLimit,
+        remainingCoverageLkr: policy.remainingCoverage,
+      });
+      await claimAPI.recordPolicyCardanoUtxo(policy.id, {
+        txHash: lockRes.txHash,
+        outputIndex: lockRes.outputIndex,
+        scriptAddress: lockRes.scriptAddress,
+        insurerPkh: lockRes.insurerPkh,
+        policyHash: lockRes.policyHash,
+        coverageLimitUnits: lockRes.coverageLimitUnits,
+        remainingCoverageUnits: lockRes.remainingCoverageUnits,
+        active: lockRes.active,
+      });
+      setStatusMessage(`Locked policy ${policy.id} on Cardano Preprod (Tx: ${lockRes.txHash.slice(0, 14)}…).`);
+      await refreshAll();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to lock policy UTxO on Cardano.');
+    } finally {
+      setLockingPolicyId(null);
+    }
+  };
+
+  const handleLockEscrowOnCardano = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!escrowBlueprint) {
+      setErrorMessage('Cardano claim_escrow blueprint is not loaded.');
+      return;
+    }
+    const provider = providers.find((p) => p.id === escrowProviderId);
+    if (!provider) {
+      setErrorMessage('Select a valid hospital provider.');
+      return;
+    }
+    setIsLockingEscrow(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const maxAda = Number.parseFloat(escrowMaxAda);
+      const hours = Number.parseFloat(escrowDeadlineHours);
+      const locked = await cardanoService.lockEscrowOnCardano({
+        escrowCompiledCode: escrowBlueprint.compiledCode,
+        hospitalAddress: provider.cardanoAddress,
+        policyId: escrowPolicyId,
+        maxPayoutAda: maxAda,
+        deadlineHours: hours,
+      });
+      await claimAPI.recordCardanoEscrow({
+        txHash: locked.txHash,
+        outputIndex: locked.outputIndex,
+        scriptAddress: locked.scriptAddress,
+        providerId: provider.id,
+        policyId: escrowPolicyId || null,
+        hospitalAddress: locked.hospitalAddress,
+        insurerAddress: locked.insurerAddress,
+        insurerPkh: locked.insurerPkh,
+        hospitalPkh: locked.hospitalPkh,
+        maxPayoutLovelace: locked.maxPayoutLovelace,
+        deadlinePosix: locked.deadlinePosix,
+      });
+      setStatusMessage(
+        `Locked ${maxAda} tADA into claim_escrow for ${provider.name} (Tx: ${locked.txHash.slice(0, 14)}…).`,
+      );
+      await refreshAll();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to lock escrow UTxO on Cardano.');
+    } finally {
+      setIsLockingEscrow(false);
+    }
+  };
+
+  const handleRefundEscrow = async (escrow: CardanoEscrowRecord) => {
+    if (!escrowBlueprint) {
+      setErrorMessage('Cardano claim_escrow blueprint is not loaded.');
+      return;
+    }
+    setRefundingEscrowId(escrow.id);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const refunded = await cardanoService.refundExpiredEscrowOnCardano({
+        escrowCompiledCode: escrowBlueprint.compiledCode,
+        escrowUtxo: escrow,
+      });
+      await claimAPI.recordEscrowRefund(escrow.id, refunded.txHash);
+      setStatusMessage(`Refunded expired escrow ${escrow.id} (Tx: ${refunded.txHash.slice(0, 14)}…).`);
+      await refreshAll();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to refund expired escrow.');
+    } finally {
+      setRefundingEscrowId(null);
     }
   };
 
@@ -383,22 +532,212 @@ const RolePortals: React.FC = () => {
                     className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center"
                   >
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-bold">{policy.id}</span>
                         <Badge className="border border-teal-200 bg-[#F0FDFA] text-teal-800">{policy.status}</Badge>
+                        {policy.cardanoUtxo && (
+                          <Badge className="border border-blue-200 bg-blue-50 text-blue-800">
+                            On-Chain UTxO ({policy.cardanoUtxo.txHash.slice(0, 8)}…#{policy.cardanoUtxo.outputIndex})
+                          </Badge>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-slate-600">
                         {policy.patientName} ({policy.patientId}) · {policy.tier}
                       </p>
                     </div>
-                    <div className="text-right font-mono text-xs">
-                      <p className="font-bold text-slate-900">
-                        Remaining: LKR {policy.remainingCoverage.toLocaleString()}
-                      </p>
-                      <p className="text-slate-500">Limit: LKR {policy.coverageLimit.toLocaleString()}</p>
+                    <div className="flex flex-col items-end gap-2 font-mono text-xs">
+                      <div className="text-right">
+                        <p className="font-bold text-slate-900">
+                          Remaining: LKR {policy.remainingCoverage.toLocaleString()}
+                        </p>
+                        <p className="text-slate-500">Limit: LKR {policy.coverageLimit.toLocaleString()}</p>
+                      </div>
+                      {!policy.cardanoUtxo && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!blockfrostReady || !policyBlueprint || lockingPolicyId === policy.id}
+                          onClick={() => handleLockPolicyOnCardano(policy)}
+                          className="border-blue-200 bg-white text-blue-800 hover:bg-blue-50"
+                        >
+                          {lockingPolicyId === policy.id ? (
+                            <>
+                              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                              Locking...
+                            </>
+                          ) : (
+                            <>
+                              <Coins className="mr-1.5 h-3.5 w-3.5" />
+                              Lock Policy State on Cardano
+                            </>
+                          )}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 ))}
+              </CardContent>
+            </Card>
+
+            <Card className="border-slate-200 bg-white shadow-sm lg:col-span-3">
+              <CardHeader>
+                <CardTitle className="flex items-center text-lg">
+                  <Coins className="mr-2 h-5 w-5 text-[#0D9488]" />
+                  Cardano Plutus V3 Escrow Pool (`claim_escrow.ak`)
+                </CardTitle>
+                <CardDescription>
+                  {blockfrostReady
+                    ? 'Lock Preprod tADA into claim_escrow for hospital payouts, or refund expired escrows.'
+                    : 'Set VITE_BLOCKFROST_API_KEY in web/.env to enable Plutus V3 UTxO locking and spending.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+                <form onSubmit={handleLockEscrowOnCardano} className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
+                  <p className="font-semibold text-slate-900">Lock New Escrow UTxO</p>
+                  <div>
+                    <Label htmlFor="escrowProvider">Hospital Recipient</Label>
+                    <select
+                      id="escrowProvider"
+                      value={escrowProviderId}
+                      onChange={(e) => setEscrowProviderId(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <Label htmlFor="escrowPolicy">Policy Reference</Label>
+                    <select
+                      id="escrowPolicy"
+                      value={escrowPolicyId}
+                      onChange={(e) => setEscrowPolicyId(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      {policies.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.id} ({p.patientName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <Label htmlFor="escrowMaxAda">Max Payout (tADA)</Label>
+                      <Input
+                        id="escrowMaxAda"
+                        type="number"
+                        min="2"
+                        step="1"
+                        value={escrowMaxAda}
+                        onChange={(e) => setEscrowMaxAda(e.target.value)}
+                        className="mt-1 bg-white font-mono"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="escrowDeadline">Deadline (Hours)</Label>
+                      <Input
+                        id="escrowDeadline"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={escrowDeadlineHours}
+                        onChange={(e) => setEscrowDeadlineHours(e.target.value)}
+                        className="mt-1 bg-white font-mono"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={!blockfrostReady || !escrowBlueprint || isLockingEscrow}
+                    className="w-full bg-[#0D9488] text-white hover:bg-[#0F766E]"
+                  >
+                    {isLockingEscrow ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Locking in Lace...
+                      </>
+                    ) : (
+                      <>
+                        <Coins className="mr-2 h-4 w-4" />
+                        Lock {escrowMaxAda} tADA Escrow
+                      </>
+                    )}
+                  </Button>
+                </form>
+
+                <div className="space-y-2.5 lg:col-span-2">
+                  {escrows.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                      No Cardano escrow UTxOs locked yet. ClaimVerifier will fall back to direct Lace transfers until an
+                      escrow is locked.
+                    </p>
+                  ) : (
+                    escrows.map((esc) => {
+                      const isExpired = esc.status === 'LOCKED' && nowMs > esc.deadlinePosix;
+                      return (
+                        <div
+                          key={esc.id}
+                          className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs sm:flex-row sm:items-center"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold">{esc.id}</span>
+                              <Badge
+                                className={
+                                  esc.status === 'LOCKED'
+                                    ? 'border border-teal-200 bg-[#F0FDFA] text-teal-800'
+                                    : 'border border-slate-200 bg-white text-slate-700'
+                                }
+                              >
+                                {esc.status}
+                              </Badge>
+                              {esc.policyId && <span className="font-mono text-slate-600">{esc.policyId}</span>}
+                            </div>
+                            <p className="text-slate-700">
+                              {esc.providerName} · Cap:{' '}
+                              <span className="font-mono font-semibold">
+                                {(esc.maxPayoutLovelace / 1_000_000).toFixed(2)} tADA
+                              </span>
+                            </p>
+                            <p className="break-all font-mono text-[11px] text-slate-500">
+                              UTxO: {esc.txHash.slice(0, 14)}…#{esc.outputIndex} · Deadline:{' '}
+                              {new Date(esc.deadlinePosix).toLocaleString()}
+                            </p>
+                          </div>
+                          {isExpired && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={!blockfrostReady || refundingEscrowId === esc.id}
+                              onClick={() => handleRefundEscrow(esc)}
+                              className="border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                            >
+                              {refundingEscrowId === esc.id ? (
+                                <>
+                                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                                  Refunding...
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                                  Refund Expired
+                                </>
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </CardContent>
             </Card>
 
@@ -566,7 +905,7 @@ const RolePortals: React.FC = () => {
               </CardContent>
             </Card>
 
-            {renderBlueprints(true)}
+            {renderBlueprints(false)}
 
             <Card className="border-slate-200 bg-white shadow-sm">
               <CardHeader>
@@ -584,6 +923,11 @@ const RolePortals: React.FC = () => {
                           {c.proofMode === 'midnight-onchain' && (
                             <Badge className="border border-indigo-200 bg-[#EEF2FF] text-indigo-800">
                               Midnight On-Chain
+                            </Badge>
+                          )}
+                          {c.settlementMode && (
+                            <Badge className="border border-blue-200 bg-blue-50 text-blue-800">
+                              {c.settlementMode === 'plutus-v3-escrow' ? 'Plutus V3 Escrow' : 'Direct Transfer'}
                             </Badge>
                           )}
                           <Badge className="border border-teal-200 bg-[#F0FDFA] text-teal-800">{c.status}</Badge>

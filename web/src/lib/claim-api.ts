@@ -4,6 +4,8 @@ export { ClaimApiError, RealClaimAPI, realClaimAPI } from './claim-api-real';
 export type {
   ActiveMidnightContractResponse,
   AuditFeedResponse,
+  CardanoEscrowRecord,
+  CardanoPolicyUtxoRef,
   ClaimRecord,
   ClaimSubmissionRequest,
   ClaimVerificationResponse,

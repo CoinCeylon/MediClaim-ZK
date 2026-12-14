@@ -10,6 +10,41 @@ export interface ProviderInfo {
   cardanoAddress: string;
 }
 
+export interface CardanoPolicyUtxoRef {
+  txHash: string;
+  outputIndex: number;
+  scriptAddress: string;
+  insurerPkh: string;
+  policyHash: string;
+  coverageLimitUnits: number;
+  remainingCoverageUnits: number;
+  active: boolean;
+  updatedAt?: string;
+}
+
+export interface CardanoEscrowRecord {
+  id: string;
+  txHash: string;
+  outputIndex: number;
+  scriptAddress: string;
+  providerId: string;
+  providerName: string;
+  policyId?: string | null;
+  hospitalAddress: string;
+  insurerAddress: string;
+  insurerPkh: string;
+  hospitalPkh: string;
+  maxPayoutLovelace: number;
+  deadlinePosix: number;
+  status: 'LOCKED' | 'SETTLED' | 'REFUNDED';
+  createdAt: string;
+  settledTxHash?: string | null;
+  settledClaimId?: string | null;
+  settledAt?: string | null;
+  refundTxHash?: string | null;
+  refundedAt?: string | null;
+}
+
 export interface PolicyRecord {
   id: string;
   patientId: string;
@@ -19,6 +54,7 @@ export interface PolicyRecord {
   remainingCoverage: number;
   status: string;
   updatedAt: string;
+  cardanoUtxo?: CardanoPolicyUtxoRef;
 }
 
 export interface MidnightProofReceipt {
@@ -136,6 +172,7 @@ export interface AuditFeedResponse {
     midnightTxHash?: string | null;
     settlementTxHash?: string | null;
     settlementExplorerUrl?: string | null;
+    settlementMode?: string | null;
     settledAt?: string | null;
   }>;
   events: Array<{
@@ -400,7 +437,15 @@ export class RealClaimAPI {
 
   async recordSettlement(
     claimId: string,
-    payload: { txHash: string; explorerUrl: string; amountAda: number; recipientAddress: string },
+    payload: {
+      txHash: string;
+      explorerUrl: string;
+      amountAda: number;
+      recipientAddress: string;
+      settlementMode?: 'plutus-v3-escrow' | 'direct-transfer';
+      escrowId?: string;
+      nextPolicyUtxo?: CardanoPolicyUtxoRef;
+    },
   ): Promise<ClaimRecord> {
     const response = await fetch(`${this.baseUrl}/api/claims/${encodeURIComponent(claimId)}/settle`, {
       method: 'POST',
@@ -412,6 +457,71 @@ export class RealClaimAPI {
       throw await this.parseError(response, 'Failed to record Cardano settlement');
     }
 
+    return response.json();
+  }
+
+  async getCardanoEscrows(filter?: {
+    status?: string;
+    providerId?: string;
+    policyId?: string;
+  }): Promise<CardanoEscrowRecord[]> {
+    const params = new URLSearchParams();
+    if (filter?.status) params.set('status', filter.status);
+    if (filter?.providerId) params.set('providerId', filter.providerId);
+    if (filter?.policyId) params.set('policyId', filter.policyId);
+    const qs = params.toString();
+    const response = await fetch(`${this.baseUrl}/api/cardano/escrows${qs ? `?${qs}` : ''}`);
+    if (!response.ok) {
+      throw await this.parseError(response, 'Failed to load Cardano escrows');
+    }
+    return response.json();
+  }
+
+  async recordCardanoEscrow(payload: {
+    txHash: string;
+    outputIndex: number;
+    scriptAddress: string;
+    providerId: string;
+    policyId?: string | null;
+    hospitalAddress: string;
+    insurerAddress: string;
+    insurerPkh: string;
+    hospitalPkh: string;
+    maxPayoutLovelace: number;
+    deadlinePosix: number;
+  }): Promise<CardanoEscrowRecord> {
+    const response = await fetch(`${this.baseUrl}/api/cardano/escrows`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw await this.parseError(response, 'Failed to record Cardano escrow');
+    }
+    return response.json();
+  }
+
+  async recordEscrowRefund(escrowId: string, txHash: string): Promise<CardanoEscrowRecord> {
+    const response = await fetch(`${this.baseUrl}/api/cardano/escrows/${encodeURIComponent(escrowId)}/refund`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify({ txHash }),
+    });
+    if (!response.ok) {
+      throw await this.parseError(response, 'Failed to record escrow refund');
+    }
+    return response.json();
+  }
+
+  async recordPolicyCardanoUtxo(policyId: string, payload: CardanoPolicyUtxoRef): Promise<PolicyRecord> {
+    const response = await fetch(`${this.baseUrl}/api/policies/${encodeURIComponent(policyId)}/cardano-utxo`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw await this.parseError(response, 'Failed to record policy Cardano UTxO');
+    }
     return response.json();
   }
 

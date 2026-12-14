@@ -9,11 +9,18 @@ import { Alert, AlertDescription } from './ui/alert';
 import {
   ClaimApiError,
   claimAPI,
+  type CardanoEscrowRecord,
   type ClaimVerificationResponse,
+  type ContractBlueprintsResponse,
   type PolicyRecord,
   type ProviderInfo,
 } from '../lib/claim-api';
-import { calculateSettlementAda, cardanoService, type CardanoSettlementResult } from '../lib/cardano-service';
+import {
+  calculateSettlementAda,
+  cardanoService,
+  hasBlockfrostConfigured,
+  type CardanoSettlementResult,
+} from '../lib/cardano-service';
 import { hashFileSha256, sha256Hex } from '../lib/crypto-utils';
 import { laceWalletService } from '../lib/lace-wallet';
 import { proveAndSubmitClaim, type MidnightProvingMode } from '../lib/midnight-service';
@@ -138,6 +145,10 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
   const [isSettling, setIsSettling] = useState(false);
   const [settlementResult, setSettlementResult] = useState<CardanoSettlementResult | null>(null);
   const [settlementError, setSettlementError] = useState<string | null>(null);
+  const [lockedEscrows, setLockedEscrows] = useState<CardanoEscrowRecord[]>([]);
+  const [cardanoBlueprints, setCardanoBlueprints] = useState<ContractBlueprintsResponse['cardano'] | null>(null);
+  const [preferDirectTransfer, setPreferDirectTransfer] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let active = true;
@@ -146,11 +157,15 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
       claimAPI.getProviders(),
       claimAPI.getPolicies(),
       claimAPI.getActiveMidnightContract().catch(() => null),
+      claimAPI.getCardanoEscrows({ status: 'LOCKED' }).catch(() => []),
+      claimAPI.getContractBlueprints().catch(() => null),
     ])
-      .then(([loadedProviders, loadedPolicies, activeContract]) => {
+      .then(([loadedProviders, loadedPolicies, activeContract, loadedEscrows, blueprints]) => {
         if (!active) return;
         if (loadedProviders.length > 0) setProviders(loadedProviders);
         setPolicies(loadedPolicies);
+        setLockedEscrows(loadedEscrows);
+        if (blueprints?.cardano) setCardanoBlueprints(blueprints.cardano);
         const resolved = envAddr || activeContract?.contractAddress || claimAPI.getWalletInfo().contractAddress || null;
         if (resolved) setActiveMidnightContract(resolved);
       })
@@ -315,6 +330,7 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
       });
 
       setVerificationResult(result);
+      setNowMs(Date.now());
       setCurrentStep('result');
       const updatedPolicies = await claimAPI.getPolicies().catch(() => []);
       if (updatedPolicies.length > 0) setPolicies(updatedPolicies);
@@ -330,6 +346,20 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
   };
 
   const settledAmountAda = calculateSettlementAda(Number.parseFloat(formData.amount));
+  const escrowBlueprint = cardanoBlueprints?.validators.find((v) => v.title === 'claim_escrow.claim_escrow.spend');
+  const policyBlueprint = cardanoBlueprints?.validators.find((v) => v.title === 'policy_nft.policy_nft.spend');
+  const matchingEscrow = lockedEscrows.find((esc) => {
+    const targetPolicyId = verificationResult?.policyId || activePolicy?.id || null;
+    const policyOk = !esc.policyId || !targetPolicyId || esc.policyId === targetPolicyId;
+    return (
+      esc.status === 'LOCKED' &&
+      esc.providerId === formData.providerId &&
+      policyOk &&
+      esc.maxPayoutLovelace >= Math.round(settledAmountAda * 1_000_000) &&
+      esc.deadlinePosix > nowMs + 120_000
+    );
+  });
+  const canUsePlutusEscrow = Boolean(matchingEscrow && escrowBlueprint && hasBlockfrostConfigured());
 
   const handleCardanoSettlement = async () => {
     if (!verificationResult) return;
@@ -342,22 +372,48 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
       const recipientAddress =
         verificationResult.providerAddress || selectedProvider?.cardanoAddress || payerAddress;
 
-      const result = await cardanoService.settleClaimOnCardano(
-        recipientAddress,
-        settledAmountAda,
-        verificationResult.claimId,
-        verificationResult.verificationHash,
-        verificationResult.nullifier,
-      );
+      let result: CardanoSettlementResult;
+      if (canUsePlutusEscrow && !preferDirectTransfer && matchingEscrow && escrowBlueprint) {
+        const matchedPolicy = policies.find((p) => p.id === (verificationResult.policyId || activePolicy?.id));
+        result = await cardanoService.settleEscrowOnCardano({
+          escrowCompiledCode: escrowBlueprint.compiledCode,
+          policyCompiledCode: policyBlueprint?.compiledCode,
+          escrowUtxo: matchingEscrow,
+          policyUtxo: matchedPolicy?.cardanoUtxo || null,
+          amountAda: settledAmountAda,
+          claimAmountLkr: Number.parseFloat(formData.amount),
+          claimId: verificationResult.claimId,
+          zkProofHash: verificationResult.verificationHash,
+          nullifier: verificationResult.nullifier,
+          hospitalAddress: recipientAddress,
+        });
+      } else {
+        result = await cardanoService.settleClaimOnCardano(
+          recipientAddress,
+          settledAmountAda,
+          verificationResult.claimId,
+          verificationResult.verificationHash,
+          verificationResult.nullifier,
+        );
+      }
 
       await claimAPI.recordSettlement(verificationResult.claimId, {
         txHash: result.txHash,
         explorerUrl: result.explorerUrl,
         amountAda: result.amountAda,
         recipientAddress: result.recipientAddress,
+        settlementMode: result.settlementMode,
+        escrowId: result.escrowId,
+        nextPolicyUtxo: result.nextPolicyUtxo,
       });
 
       setSettlementResult(result);
+      const [refreshedEscrows, refreshedPolicies] = await Promise.all([
+        claimAPI.getCardanoEscrows({ status: 'LOCKED' }).catch(() => []),
+        claimAPI.getPolicies().catch(() => []),
+      ]);
+      setLockedEscrows(refreshedEscrows);
+      if (refreshedPolicies.length > 0) setPolicies(refreshedPolicies);
     } catch (err) {
       console.error('Cardano settlement error:', err);
       setSettlementError(
@@ -495,6 +551,21 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
                   <p className="truncate font-mono text-[11px] text-teal-800">
                     Recipient: {verificationResult.providerAddress || selectedProvider?.cardanoAddress}
                   </p>
+                  {canUsePlutusEscrow && matchingEscrow && !settlementResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-white/80 px-3 py-2 text-[11px] text-teal-900">
+                      <span>
+                        Escrow UTxO: <span className="font-mono font-semibold">{matchingEscrow.id}</span> (
+                        {(matchingEscrow.maxPayoutLovelace / 1_000_000).toFixed(2)} tADA cap)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPreferDirectTransfer((prev) => !prev)}
+                        className="font-semibold text-[#0D9488] underline"
+                      >
+                        {preferDirectTransfer ? 'Use Plutus V3 Escrow' : 'Use Direct Transfer Fallback'}
+                      </button>
+                    </div>
+                  )}
 
                   {!settlementResult ? (
                     <Button
@@ -510,7 +581,9 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
                       ) : (
                         <>
                           <Coins className="mr-2 h-4 w-4" />
-                          Settle {settledAmountAda.toFixed(2)} tADA to Hospital on Cardano
+                          {canUsePlutusEscrow && !preferDirectTransfer
+                            ? `Settle ${settledAmountAda.toFixed(2)} tADA via Plutus V3 Escrow`
+                            : `Settle ${settledAmountAda.toFixed(2)} tADA to Hospital on Cardano`}
                         </>
                       )}
                     </Button>
@@ -518,7 +591,11 @@ const ClaimVerifier: React.FC<ClaimVerifierProps> = ({ walletAddress }) => {
                     <div className="space-y-2 rounded-lg border border-teal-200 bg-white p-3">
                       <div className="flex items-center gap-2 text-sm font-semibold text-teal-800">
                         <CheckCircle className="h-4 w-4 text-[#0D9488]" />
-                        <span>On-Chain Settlement Confirmed & Saved!</span>
+                        <span>
+                          {settlementResult.settlementMode === 'plutus-v3-escrow'
+                            ? 'Plutus V3 Escrow Settlement Confirmed & Saved!'
+                            : 'On-Chain Settlement Confirmed & Saved!'}
+                        </span>
                       </div>
                       <p className="break-all font-mono text-xs text-slate-700">TxHash: {settlementResult.txHash}</p>
                       <a
