@@ -187,3 +187,6 @@ pnpm proof-server:down          # Stop Midnight Proof Server via WSL2 Docker
 ## 👥 Team
 
 Built with ❤️ by **Team NodeZero**.
+
+
+Video Link: https://drive.google.com/file/d/12RIwiCuM-E3KF53V8TfzrMkkUjPIAKAk/view?usp=drivesdk
