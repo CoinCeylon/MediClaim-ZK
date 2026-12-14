@@ -330,6 +330,11 @@ const Dashboard: React.FC<DashboardProps> = ({ walletAddress }) => {
                               {claim.status}
                             </span>
                           </Badge>
+                          {claim.proofMode === 'midnight-onchain' && (
+                            <Badge className="border border-indigo-200 bg-[#EEF2FF] text-indigo-800">
+                              Midnight ZK On-Chain
+                            </Badge>
+                          )}
                           {claim.settlementTxHash && (
                             <Badge className="border border-blue-200 bg-blue-50 text-blue-800">
                               Cardano Settled ({claim.settlementAmountAda ?? 2} tADA)
@@ -422,9 +427,22 @@ const Dashboard: React.FC<DashboardProps> = ({ walletAddress }) => {
                   <p className="mt-0.5 font-mono font-semibold">{formatCurrency(selectedClaim.amount)}</p>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 sm:col-span-2">
-                  <p className="text-slate-500">ZK Proof Commitment Hash</p>
+                  <p className="text-slate-500">
+                    ZK Proof Commitment Hash ({selectedClaim.proofMode || 'bridge'})
+                  </p>
                   <p className="mt-0.5 break-all font-mono">{selectedClaim.verificationHash}</p>
                 </div>
+                {selectedClaim.proofMode === 'midnight-onchain' && selectedClaim.txHash && (
+                  <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3 sm:col-span-2">
+                    <p className="font-semibold text-indigo-900">Midnight On-Chain Proof Tx</p>
+                    <p className="mt-0.5 break-all font-mono text-indigo-800">{selectedClaim.txHash}</p>
+                    {selectedClaim.midnightContractAddress && (
+                      <p className="mt-1 break-all font-mono text-[11px] text-indigo-700">
+                        Contract: {selectedClaim.midnightContractAddress}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {selectedClaim.nullifier && (
                   <div className="rounded-lg border border-indigo-200 bg-[#EEF2FF] p-3 sm:col-span-2">
                     <p className="text-indigo-800">Spent Nullifier</p>

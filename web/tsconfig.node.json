@@ -11,7 +11,12 @@
     "noEmit": true,
     "strict": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "paths": {
+      "@/*": ["./src/*"],
+      "@midnight-contract/*": ["../contracts/midnight/managed/claim_verifier/*"],
+      "@midnight-ntwrk/compact-runtime": ["./node_modules/@midnight-ntwrk/compact-runtime"]
+    }
   },
   "include": ["vite.config.ts", "vitest.config.ts", "tests/**/*.ts"]
 }

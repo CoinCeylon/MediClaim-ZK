@@ -30,6 +30,8 @@ const WalletConnect: React.FC<WalletConnectProps> = ({
   const [showSeedInput, setShowSeedInput] = useState(false);
   const [laceAvailable] = useState(() => laceWalletService.isAvailable());
   const [connectingLace, setConnectingLace] = useState(false);
+  const laceStatus = laceWalletService.getConnectionStatus();
+  const hasLaceConnectedApi = Boolean(laceWalletService.getConnectedApi());
 
   const validateSeed = (seed: string): boolean => {
     const cleanSeed = seed.trim().replace(/^0x/, '');
@@ -166,14 +168,23 @@ const WalletConnect: React.FC<WalletConnectProps> = ({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
                   <Shield className="mx-auto mb-2 h-7 w-7 text-indigo-600" />
-                  <p className="font-semibold text-slate-900">Session Auth</p>
+                  <p className="font-semibold text-slate-900">Midnight ZK Mode</p>
                   <p className="text-xs text-slate-500">
-                    {claimAPI.isSessionValid() ? 'Bridge Bearer token active' : 'Local address session'}
+                    {hasLaceConnectedApi
+                      ? `Live Lace Prover (${laceStatus.configuration?.networkId || 'preprod'})`
+                      : claimAPI.isSessionValid()
+                        ? 'Bridge Bearer session (Fallback mode)'
+                        : 'Local address session'}
                   </p>
+                  {laceStatus.configuration?.indexerUri && (
+                    <p className="mt-1 truncate font-mono text-[10px] text-slate-400">
+                      {laceStatus.configuration.indexerUri}
+                    </p>
+                  )}
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
                   <Key className="mx-auto mb-2 h-7 w-7 text-[#0D9488]" />
-                  <p className="font-semibold text-slate-900">Private Keys</p>
+                  <p className="font-semibold text-slate-900">Private Witnesses</p>
                   <p className="text-xs text-slate-500">Retained locally on client</p>
                 </div>
               </div>

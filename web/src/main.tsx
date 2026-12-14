@@ -25,7 +25,7 @@ import ReactDOM from 'react-dom/client';
 import { setNetworkId, type NetworkId } from '@midnight-ntwrk/midnight-js-network-id';
 import App from './App';
 import { BrowserRouter } from 'react-router-dom';
-import '@midnight-ntwrk/dapp-connector-api';
+import '@midnightntwrk/dapp-connector-api';
 import * as pino from 'pino';
 
 const networkId = import.meta.env.VITE_NETWORK_ID as NetworkId;

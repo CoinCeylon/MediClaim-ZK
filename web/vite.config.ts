@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
 import tailwindcss from '@tailwindcss/vite';
@@ -10,6 +11,11 @@ export default defineConfig({
   build: {
     target: 'esnext',
     minify: false,
+  },
+  server: {
+    fs: {
+      allow: [path.resolve(import.meta.dirname, '..')],
+    },
   },
   plugins: [
     react(),
@@ -32,6 +38,11 @@ export default defineConfig({
     mainFields: ['browser', 'module', 'main'],
     alias: {
       '@': '/src',
+      '@midnight-contract': path.resolve(import.meta.dirname, '../contracts/midnight/managed/claim_verifier'),
+      '@midnight-ntwrk/compact-runtime': path.resolve(
+        import.meta.dirname,
+        'node_modules/@midnight-ntwrk/compact-runtime',
+      ),
     },
     dedupe: ['react', 'react-dom'],
   },

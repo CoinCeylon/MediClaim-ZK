@@ -1,4 +1,4 @@
-import type { ConnectedAPI, InitialAPI } from '@midnight-ntwrk/dapp-connector-api';
+import type { Configuration, ConnectedAPI, InitialAPI } from '@midnightntwrk/dapp-connector-api';
 
 interface LegacyWalletAPI {
   state(): Promise<{ address: string; coinPublicKey?: string }>;
@@ -15,6 +15,7 @@ export interface LaceWalletConnection {
   address: string;
   isConnected: boolean;
   wallet?: MidnightWalletHandle;
+  configuration?: Configuration | null;
 }
 
 export interface AuthChallenge {
@@ -31,6 +32,7 @@ export interface AuthSession {
 export class LaceWalletService {
   private wallet: MidnightWalletHandle | null = null;
   private connectedApi: ConnectedAPI | null = null;
+  private configuration: Configuration | null = null;
   private isConnected = false;
   private currentAddress = '';
 
@@ -42,6 +44,21 @@ export class LaceWalletService {
   }
 
   /**
+   * Expose the active Midnight DApp Connector v4 ConnectedAPI when connected via Lace
+   */
+  getConnectedApi(): ConnectedAPI | null {
+    return this.connectedApi;
+  }
+
+  async getConfiguration(): Promise<Configuration | null> {
+    if (!this.connectedApi || typeof this.connectedApi.getConfiguration !== 'function') {
+      return this.configuration;
+    }
+    this.configuration = await this.connectedApi.getConfiguration();
+    return this.configuration;
+  }
+
+  /**
    * Get the current connection status
    */
   getConnectionStatus(): LaceWalletConnection {
@@ -49,6 +66,7 @@ export class LaceWalletService {
       address: this.currentAddress,
       isConnected: this.isConnected,
       wallet: this.wallet || undefined,
+      configuration: this.configuration,
     };
   }
 
@@ -66,10 +84,27 @@ export class LaceWalletService {
       let coinPublicKey: string | undefined;
 
       if (typeof laceConnector.connect === 'function') {
-        const networkId = (import.meta.env.VITE_NETWORK_ID as string) || 'testnet';
+        const rawNetworkId = (import.meta.env.VITE_NETWORK_ID as string) || 'preprod';
+        const networkId = rawNetworkId.toLowerCase() === 'testnet' ? 'preprod' : rawNetworkId;
         const connected = await laceConnector.connect(networkId);
+        if (typeof connected.hintUsage === 'function') {
+          await connected
+            .hintUsage([
+              'getConfiguration',
+              'getShieldedAddresses',
+              'getProvingProvider',
+              'balanceUnsealedTransaction',
+              'submitTransaction',
+              'signData',
+            ])
+            .catch(() => undefined);
+        }
         const shielded = await connected.getShieldedAddresses();
         this.connectedApi = connected;
+        this.configuration =
+          typeof connected.getConfiguration === 'function'
+            ? await connected.getConfiguration().catch(() => null)
+            : null;
         address = shielded.shieldedAddress;
         coinPublicKey = shielded.shieldedCoinPublicKey;
       } else if (typeof laceConnector.enable === 'function') {
@@ -88,6 +123,7 @@ export class LaceWalletService {
       console.log('Lace wallet connected:', {
         address: this.currentAddress,
         coinPublicKey,
+        configuration: this.configuration,
       });
 
       return this.getConnectionStatus();
@@ -103,6 +139,7 @@ export class LaceWalletService {
   disconnect(): void {
     this.wallet = null;
     this.connectedApi = null;
+    this.configuration = null;
     this.isConnected = false;
     this.currentAddress = '';
   }
