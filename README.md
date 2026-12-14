@@ -1,7 +1,7 @@
 # 🛡️ MediClaim ZK
 
 **Privacy-Preserving Cashless Healthcare Insurance on Midnight & Cardano**  
-*Built by **Team NodeZero***
+*Built by **Team Node Zero (University of Kelaniya)***
 
 ![Status](https://img.shields.io/badge/Status-Hackathon%20MVP-emerald)
 ![Privacy](https://img.shields.io/badge/Privacy-Midnight%20ZK-indigo)
@@ -186,4 +186,11 @@ pnpm proof-server:down          # Stop Midnight Proof Server via WSL2 Docker
 
 ## 👥 Team
 
-Built with ❤️ by **Team NodeZero**.
+Built with ❤️ by **Team Node Zero**.
+
+- University: University of Kelaniya, Sri Lanka.
+- Members:
+  - [@kalpakavindu](https://github.com/kalpakavindu)
+  - [@vajiranga](https://github.com/vajiranga)
+  - [@Dhanushi-tech](https://github.com/Dhanushi-tech)
+  - [@MelkaFernando](https://github.com/MelkaFernando)
