@@ -88,6 +88,7 @@ function createInitialState() {
     claimsByWallet: {},
     contracts: {},
     activeMidnightContract: null,
+    cardanoEscrows: [],
     nullifiers: {},
     policies: DEFAULT_POLICIES.map((policy) => ({ ...policy })),
     consents: buildDefaultConsents(),

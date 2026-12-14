@@ -331,6 +331,161 @@ function createApp(options = {}) {
     return res.status(201).json(policy);
   });
 
+  app.post("/api/policies/:policyId/cardano-utxo", (req, res) => {
+    const { policyId } = req.params;
+    const { txHash, outputIndex, scriptAddress, insurerPkh, policyHash, coverageLimitUnits, remainingCoverageUnits, active } =
+      req.body || {};
+    if (!txHash || outputIndex === undefined || !scriptAddress) {
+      return res.status(400).json({ error: "txHash, outputIndex, and scriptAddress are required" });
+    }
+
+    const state = store.getState();
+    const policy = state.policies.find((p) => p.id === policyId);
+    if (!policy) {
+      return res.status(404).json({ error: "Policy not found" });
+    }
+
+    policy.cardanoUtxo = {
+      txHash: String(txHash).trim(),
+      outputIndex: Number(outputIndex),
+      scriptAddress: String(scriptAddress).trim(),
+      insurerPkh: insurerPkh ? String(insurerPkh).trim() : null,
+      policyHash: policyHash ? String(policyHash).trim() : sha256(policy.id),
+      coverageLimitUnits:
+        coverageLimitUnits !== undefined ? Number(coverageLimitUnits) : Math.round(policy.coverageLimit * 100),
+      remainingCoverageUnits:
+        remainingCoverageUnits !== undefined
+          ? Number(remainingCoverageUnits)
+          : Math.round(policy.remainingCoverage * 100),
+      active: active !== undefined ? Boolean(active) : policy.status === "ACTIVE",
+      updatedAt: new Date().toISOString(),
+    };
+
+    appendAuditEvent({
+      action: "CARDANO_POLICY_UTXO_UPDATED",
+      policyId: policy.id,
+      txHash: policy.cardanoUtxo.txHash,
+      status: policy.cardanoUtxo.active ? "ACTIVE" : "INACTIVE",
+    });
+    store.save();
+    return res.json(policy);
+  });
+
+  app.get("/api/cardano/escrows", (req, res) => {
+    const { status, providerId, policyId } = req.query || {};
+    let escrows = store.getState().cardanoEscrows || [];
+    if (status) {
+      escrows = escrows.filter((e) => e.status === String(status).toUpperCase());
+    }
+    if (providerId) {
+      escrows = escrows.filter((e) => e.providerId === String(providerId));
+    }
+    if (policyId) {
+      escrows = escrows.filter((e) => e.policyId === String(policyId));
+    }
+    return res.json(escrows);
+  });
+
+  app.post("/api/cardano/escrows", (req, res) => {
+    const {
+      txHash,
+      outputIndex,
+      scriptAddress,
+      providerId,
+      policyId,
+      hospitalAddress,
+      insurerAddress,
+      insurerPkh,
+      hospitalPkh,
+      maxPayoutLovelace,
+      deadlinePosix,
+    } = req.body || {};
+
+    const numericMaxLovelace = Number(maxPayoutLovelace);
+    const numericDeadline = Number(deadlinePosix);
+    if (
+      !txHash ||
+      outputIndex === undefined ||
+      !scriptAddress ||
+      !providerId ||
+      !Number.isFinite(numericMaxLovelace) ||
+      numericMaxLovelace <= 0 ||
+      !Number.isFinite(numericDeadline)
+    ) {
+      return res.status(400).json({
+        error: "txHash, outputIndex, scriptAddress, providerId, maxPayoutLovelace, and deadlinePosix are required",
+      });
+    }
+
+    const state = store.getState();
+    if (!Array.isArray(state.cardanoEscrows)) {
+      state.cardanoEscrows = [];
+    }
+
+    const provider = DEFAULT_PROVIDERS.find((p) => p.id === providerId);
+    const escrow = {
+      id: `ESC-${Date.now().toString().slice(-6)}-${randomHex(2).toUpperCase()}`,
+      txHash: String(txHash).trim(),
+      outputIndex: Number(outputIndex),
+      scriptAddress: String(scriptAddress).trim(),
+      providerId: String(providerId),
+      providerName: provider?.name || String(providerId),
+      policyId: policyId ? String(policyId) : null,
+      hospitalAddress: hospitalAddress || provider?.cardanoAddress || "",
+      insurerAddress: insurerAddress || "",
+      insurerPkh: insurerPkh ? String(insurerPkh).trim() : "",
+      hospitalPkh: hospitalPkh ? String(hospitalPkh).trim() : "",
+      maxPayoutLovelace: Math.round(numericMaxLovelace),
+      deadlinePosix: Math.round(numericDeadline),
+      status: "LOCKED",
+      createdAt: new Date().toISOString(),
+      settledTxHash: null,
+      settledClaimId: null,
+      settledAt: null,
+      refundTxHash: null,
+      refundedAt: null,
+    };
+
+    state.cardanoEscrows.unshift(escrow);
+    appendAuditEvent({
+      action: "CARDANO_ESCROW_LOCKED",
+      escrowId: escrow.id,
+      policyId: escrow.policyId,
+      providerId: escrow.providerId,
+      txHash: escrow.txHash,
+      status: "LOCKED",
+    });
+    store.save();
+    return res.status(201).json(escrow);
+  });
+
+  app.post("/api/cardano/escrows/:escrowId/refund", (req, res) => {
+    const { escrowId } = req.params;
+    const { txHash } = req.body || {};
+    if (!txHash) {
+      return res.status(400).json({ error: "txHash is required" });
+    }
+
+    const state = store.getState();
+    const escrow = (state.cardanoEscrows || []).find((e) => e.id === escrowId);
+    if (!escrow) {
+      return res.status(404).json({ error: "Escrow UTxO not found" });
+    }
+
+    escrow.status = "REFUNDED";
+    escrow.refundTxHash = String(txHash).trim();
+    escrow.refundedAt = new Date().toISOString();
+
+    appendAuditEvent({
+      action: "CARDANO_ESCROW_REFUNDED",
+      escrowId: escrow.id,
+      txHash: escrow.refundTxHash,
+      status: "REFUNDED",
+    });
+    store.save();
+    return res.json(escrow);
+  });
+
   app.get("/api/consents/:patientId", (req, res) => {
     const { patientId } = req.params;
     const state = store.getState();
@@ -710,7 +865,8 @@ function createApp(options = {}) {
   // 7. Record Cardano Settlement Transaction
   app.post("/api/claims/:claimId/settle", (req, res) => {
     const { claimId } = req.params;
-    const { txHash, explorerUrl, amountAda, recipientAddress } = req.body || {};
+    const { txHash, explorerUrl, amountAda, recipientAddress, settlementMode, escrowId, nextPolicyUtxo } =
+      req.body || {};
     if (!txHash) {
       return res.status(400).json({ error: "txHash is required" });
     }
@@ -722,15 +878,41 @@ function createApp(options = {}) {
       return res.status(404).json({ error: "Claim not found" });
     }
 
+    const nowIso = new Date().toISOString();
     claim.settlementTxHash = txHash;
     claim.settlementExplorerUrl = explorerUrl || `https://preprod.cardanoscan.io/transaction/${txHash}`;
     claim.settlementAmountAda = Number(amountAda) || null;
     claim.recipientAddress = recipientAddress || claim.providerAddress;
-    claim.settledAt = new Date().toISOString();
+    claim.settlementMode = settlementMode || (escrowId ? "plutus-v3-escrow" : "direct-transfer");
+    claim.escrowId = escrowId || null;
+    claim.settledAt = nowIso;
+
+    if (escrowId && Array.isArray(state.cardanoEscrows)) {
+      const escrow = state.cardanoEscrows.find((e) => e.id === escrowId);
+      if (escrow) {
+        escrow.status = "SETTLED";
+        escrow.settledTxHash = txHash;
+        escrow.settledClaimId = claimId;
+        escrow.settledAt = nowIso;
+      }
+    }
+
+    if (nextPolicyUtxo && claim.policyId) {
+      const policy = state.policies.find((p) => p.id === claim.policyId);
+      if (policy) {
+        policy.cardanoUtxo = {
+          ...(policy.cardanoUtxo || {}),
+          ...nextPolicyUtxo,
+          updatedAt: nowIso,
+        };
+      }
+    }
 
     appendAuditEvent({
       action: "CARDANO_SETTLEMENT_RECORDED",
       claimId,
+      escrowId: claim.escrowId,
+      settlementMode: claim.settlementMode,
       nullifier: claim.nullifier,
       verificationHash: claim.verificationHash,
       settlementTxHash: claim.settlementTxHash,
@@ -778,6 +960,7 @@ function createApp(options = {}) {
       midnightTxHash: c.proofMode === "midnight-onchain" ? c.txHash : null,
       settlementTxHash: c.settlementTxHash,
       settlementExplorerUrl: c.settlementExplorerUrl,
+      settlementMode: c.settlementMode || (c.settlementTxHash ? "direct-transfer" : null),
       settledAt: c.settledAt,
     }));
     res.json({
